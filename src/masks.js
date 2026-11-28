@@ -21,8 +21,7 @@
  * @module masks
  */
 
-import { effectiveOn } from './merge.js'
-import { isSessionBlank } from './session.js'
+import { createFrozenRegistry } from './frozen-registry.js'
 import { SHARED_RESOURCE_TOOLS } from './mcp-catalog.js'
 
 /**
@@ -44,52 +43,16 @@ const MASKS_KEY = Symbol.for('dsh-mcp-skills-controller.masks')
  */
 export function createMcpMaskEngine({ ctx, log, state, serverCatalog, sharedResourceTools = true }) {
   /**
-   * 每个会话当前已装的掩码记录：`key` 是生效的 deny 指纹，用于幂等判断
-   * （`restrict` 会触发 `tools/change`，指纹相同就不再重装，避免自激）；
-   * `decisions` 是该会话的决策表（已开始会话=定型值；空白会话=最近一次现算值）；
-   * `explicit` 是显式覆盖项集合（RPC 切换写入，空白会话的显式项跨 reconcile 钉住）。
-   * @type {Map<string, { generation: symbol, key: string, dispose?: () => void, decisions: Map<string, boolean>, explicit: Set<string> }>}
+   * 跨代共享的冻结决策登记表。掩码产物是 deny 名单；产物安装仍在下面的 install
+   * 里完成，登记/决策/显式覆盖合并由 frozen-registry 统一。
    */
-  const installed = globalThis[MASKS_KEY] ??= new Map()
-
-  /** 本代模块的身份：只比指纹会把上一代已失效记录误当现役，详见 MASKS_KEY。 */
-  const generation = Symbol('mcp-skills-controller masks generation')
-
-  /** 本代模块亲手装过的会话；卸载时只清理这些，不误伤下一代接手的记录。 */
-  const mine = new Set()
-
-  /**
-   * 汇总一个会话对目录中每个服务器的生效决策。
-   *
-   * 已开始（非空白）会话：已冻结值优先（含上一代接手的），新目录项按当前 state
-   * 冻结 —— 全局默认变更不追溯。空白（未开始）会话：显式覆盖项钉住，其余项
-   * **实时跟随当前 state**（不读定型快照），直到首个回合开始才冻结。
-   */
-  const decisionsFor = (agent, sessionId, catalog) => {
-    const previous = installed.get(sessionId)
-    const blank = isSessionBlank(ctx, agent)
-    const frozen = previous?.decisions
-    const explicit = previous?.explicit
-    const decisions = new Map()
-    for (const server of catalog) {
-      const pinned = blank && explicit?.has(server.name) === true
-        ? frozen?.get(server.name)
-        : undefined
-      if (pinned !== undefined) {
-        decisions.set(server.name, pinned)
-        continue
-      }
-      if (!blank) {
-        const value = frozen?.get(server.name)
-        if (value !== undefined) {
-          decisions.set(server.name, value)
-          continue
-        }
-      }
-      decisions.set(server.name, effectiveOn(state, 'mcp', sessionId, server.name))
-    }
-    return decisions
-  }
+  const registry = createFrozenRegistry({
+    ctx,
+    state,
+    kind: 'mcp',
+    symbolKey: MASKS_KEY,
+  })
+  const { installed, generation, decisionsFor, clearSession } = registry
 
   /** 由决策表展开 deny 名单；全部关闭时按配置连带共享资源工具。 */
   const denyFrom = (catalog, decisions) => {
@@ -103,14 +66,6 @@ export function createMcpMaskEngine({ ctx, log, state, serverCatalog, sharedReso
       deny.push(...SHARED_RESOURCE_TOOLS)
     }
     return deny.sort()
-  }
-
-  /** 撤掉某会话已装的掩码并丢弃冻结表；agent/disposed 时掩码已随作用域销毁，这里只清登记。 */
-  const clearSession = (sessionId) => {
-    const previous = installed.get(sessionId)
-    if (previous === undefined) return
-    installed.delete(sessionId)
-    try { previous.dispose?.() } catch {}
   }
 
   /**
@@ -139,15 +94,20 @@ export function createMcpMaskEngine({ ctx, log, state, serverCatalog, sharedReso
     clearSession(sessionId)
     // 记录无条件建立：deny 为空只是不装掩码，冻结决策表必须留存——否则全开
     // 会话在后续 tools/change 重算时会按当下 global 重新定型，违背「创建时定型」。
-    const record = { generation, key, dispose: undefined, decisions, explicit }
-    installed.set(sessionId, record)
-    mine.add(sessionId)
+    const record = {
+      generation,
+      key,
+      dispose: undefined,
+      decisions,
+      explicit,
+      release: () => { try { record.dispose?.() } catch {} },
+    }
+    registry.register(sessionId, record)
     if (deny.length === 0) return
     const agentTools = agent.ctx?.tools
     if (agentTools === undefined) {
       // agent.ctx 缺失属异常场景：撤掉记录，下一轮对账重试。
-      installed.delete(sessionId)
-      mine.delete(sessionId)
+      registry.forget(sessionId)
       return
     }
     try {
@@ -156,8 +116,7 @@ export function createMcpMaskEngine({ ctx, log, state, serverCatalog, sharedReso
     } catch (error) {
       // `restrict` 对未知名字抛错：服务器刚断线时工具可能在两次读取之间消失。
       // 收尾那一轮会用新的名字集合重算，所以这里不放大成故障。
-      if (installed.get(sessionId) === record) installed.delete(sessionId)
-      mine.delete(sessionId)
+      if (installed.get(sessionId) === record) registry.forget(sessionId)
       log?.debug?.(`mcp-skills-controller: cannot install mask for ${sessionId}: ${String(error?.message ?? error)}`)
     }
   }
@@ -207,25 +166,7 @@ export function createMcpMaskEngine({ ctx, log, state, serverCatalog, sharedReso
   const applyToAgent = (agent, changes) => {
     const sessionId = String(agent.id)
     const catalog = serverCatalog()
-    const previous = installed.get(sessionId)
-    const frozen = previous?.decisions
-    const explicit = new Set(previous?.explicit ?? [])
-    const decisions = new Map()
-    for (const server of catalog) {
-      const change = changes?.get?.(server.name)
-      if (change === 'on' || change === 'off') {
-        decisions.set(server.name, change === 'on')
-        explicit.add(server.name)
-        continue
-      }
-      if (change === 'follow') {
-        decisions.set(server.name, effectiveOn(state, 'mcp', sessionId, server.name))
-        explicit.delete(server.name)
-        continue
-      }
-      const value = frozen?.get(server.name)
-      decisions.set(server.name, value !== undefined ? value : effectiveOn(state, 'mcp', sessionId, server.name))
-    }
+    const { decisions, explicit } = registry.mergeChanges(agent, sessionId, catalog, changes)
     install(agent, catalog, decisions, explicit)
   }
 
@@ -233,14 +174,11 @@ export function createMcpMaskEngine({ ctx, log, state, serverCatalog, sharedReso
     reconcile,
     applyFor,
     applyToAgent,
-    /** 供快照统计隐藏工具数：按生效决策展开，不改动任何登记。 */
+    /** @internal 供快照统计隐藏工具数，不改动任何登记。 */
     denyFor: (agent, sessionId, catalog) => denyFrom(catalog, decisionsFor(agent, sessionId, catalog)),
     /** 供快照使用：生效决策表（空白会话实时跟随，已开始会话显示定型值）。 */
     decisionsFor: (agent, sessionId, catalog) => decisionsFor(agent, sessionId, catalog),
     clearSession,
-    disposeMine: () => {
-      for (const sessionId of [...mine]) clearSession(sessionId)
-      mine.clear()
-    },
+    disposeMine: registry.disposeMine,
   }
 }

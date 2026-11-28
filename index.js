@@ -2,15 +2,14 @@
  * dsh-mcp-skills-controller — 宿主半接线。
  *
  * 以「全局持久化默认 + 会话级三态覆盖」统一管理 MCP 服务器与 skills 的注入可见性：
- *   - 状态文件 `$DSH_HOME/mcp-skills-controller/state.json` 单写者维护（tmp + rename
+ *   - 状态文件 `$DSH_HOME/dsh-mcp-skills-controller/state.json` 单写者维护（tmp + rename
  *     原子替换，损坏回退「全默认开启」），重启不丢；
  *   - MCP：`agent/created` 时按冻结决策把 `tools.restrict({ deny })` 装到会话作用域
  *     （serial 事件保证首批 prompt 组装前就位）；deny 是展开后的精确工具名；
- *   - skills：`agent/created` 时经 `agent.ctx.skills.register()` 注册同名 runtime
- *     遮蔽（invocation 双 false），最近作用域层无条件胜出，模型 catalog 与 `/`
+ *   - skills：`agent/created` 时经 `ctx.get('skills')` 注册同名 runtime 遮蔽
+ *     （invocation 双 false），最近作用域层无条件胜出，模型 catalog 与 `/`
  *     命令同时消失；
- *   - 子代理：`agent/created` 对子代理同样触发，session meta 的 `origin:'subagent'`
- *     由会话头携带；子代理与主会话走同一套合并规则，无需新机制；
+ *   - 子代理：各自有 session id，按自己的覆盖与全局默认计算，不继承父会话；
  *   - 全局默认变更不追溯运行中会话（创建时定型；会话内手动切换仍实时生效）；
  *     resume 视为新的 agent 创建，按当下全局重新定型。
  *
@@ -23,17 +22,17 @@ import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { dirname } from 'node:path'
 import {
-  sessionMode,
   setSessionAll,
   setSessionMode,
   setGlobalAll,
   setGlobalEnabled,
 } from './src/merge.js'
 import { loadStateReport, saveState } from './src/state.js'
-import { createMcpCatalog } from './src/mcp-catalog.js'
-import { isProjectSource, readSkillCatalog } from './src/skill-catalog.js'
+import { createCatalogs } from './src/catalogs.js'
+import { isProjectSource } from './src/skill-catalog.js'
 import { createMcpMaskEngine } from './src/masks.js'
 import { createSkillShadowEngine } from './src/shadows.js'
+import * as views from './src/views.js'
 import { openDirectory } from './src/reveal.js'
 import { injectTokenMeta, registerRpc } from './src/rpc.js'
 import { handleAgentCreated } from './src/agent-hooks.js'
@@ -77,19 +76,19 @@ export function apply(ctx, rawConfig = {}) {
     : undefined
   const persist = () => saveState(state)
 
-  const mcpCatalog = createMcpCatalog(ctx, log, config.extraServers)
+  const catalogs = createCatalogs({ ctx, log, config })
   const masks = createMcpMaskEngine({
     ctx,
     log,
     state,
-    serverCatalog: mcpCatalog.serverCatalog,
+    serverCatalog: catalogs.mcp,
     sharedResourceTools: config.sharedResourceTools,
   })
   const shadows = createSkillShadowEngine({
     ctx,
     log,
     state,
-    readCatalog: (cwd, presetId) => readSkillCatalog(ctx, log, cwd, { presetId }),
+    readCatalog: catalogs.readSkills,
   })
 
   // #region 会话查找与快照
@@ -98,72 +97,31 @@ export function apply(ctx, rawConfig = {}) {
   const findAgent = (sessionId) => (ctx.get('agents')?.list?.() ?? [])
     .find((agent) => String(agent.id) === sessionId)
 
-  /** 会话工作区；读不到（未运行/字段缺失）时返回 undefined（全局视图）。 */
-  const cwdOf = (agent) => {
-    const cwd = agent?.session?.header?.cwd
-    return typeof cwd === 'string' ? cwd : undefined
-  }
-
-  /** 会话实际装备的 preset id；旧会话没有记录时退回「全部 preset」的保守读法。 */
-  const presetOf = (agent) => {
-    const id = agent?.session?.header?.agentPreset
-    return typeof id === 'string' && id.length > 0 ? id : undefined
-  }
-
   /** 会话级技能目录：只读全局层 + 本会话 preset 层，项目 skill 随 cwd 发现。 */
-  const readSessionSkills = (sessionId) => {
-    const agent = findAgent(sessionId)
-    return readSkillCatalog(ctx, log, cwdOf(agent), { presetId: presetOf(agent) })
-  }
+  const readSessionSkills = (sessionId) => catalogs.skillsFor(findAgent(sessionId))
 
-  /** MCP 会话快照：目录 + 生效值（空白会话实时跟随、已开始会话显示定型值）+ 三态模式 + 隐藏工具数。 */
+  /** MCP 会话快照：目录 + 生效值 + 三态模式。 */
   const mcpSessionPayload = (sessionId) => {
     const agent = findAgent(sessionId)
-    const catalog = mcpCatalog.serverCatalog()
-    const decisions = masks.decisionsFor(agent, sessionId, catalog)
-    const servers = catalog.map((server) => ({
-      name: server.name,
-      transport: server.transport,
-      target: server.target,
-      tools: server.tools.length,
-      connected: server.connected,
-      global: state.mcp.global[server.name] !== false,
-      mode: sessionMode(state, 'mcp', sessionId, server.name),
-      effective: decisions.get(server.name) === true,
-    }))
-    return {
-      session: sessionId,
-      mcp: { servers },
-    }
+    const catalog = catalogs.mcp()
+    return views.sessionMcpView({
+      sessionId,
+      catalog,
+      decisions: masks.decisionsFor(agent, sessionId, catalog),
+      state,
+    })
   }
 
-  /** skills 会话快照：冷读目录（或复用调用方已读的一份），其余同上。 */
+  /** skills 会话快照：复用调用方已读目录，避免写路径重复冷读。 */
   const skillsSessionPayload = async (sessionId, catalogOverride) => {
     const agent = findAgent(sessionId)
-    const catalog = catalogOverride ?? await readSkillCatalog(ctx, log, cwdOf(agent), {
-      presetId: presetOf(agent),
+    const catalog = catalogOverride ?? await catalogs.skillsFor(agent)
+    return views.sessionSkillsView({
+      sessionId,
+      catalog,
+      decisions: shadows.decisionsFor(agent, sessionId, catalog.skills),
+      state,
     })
-    const { skills, complete } = catalog
-    const decisions = shadows.decisionsFor(agent, sessionId, skills)
-    const rows = skills.map((row) => ({
-      name: row.name,
-      description: row.description,
-      source: row.source,
-      provider: row.provider,
-      invocation: row.invocation,
-      // 项目级技能只在会话级出现：没有全局默认，UI 显示「项目级」而非「全局默认」。
-      project: isProjectSource(row.source),
-      global: state.skills.global[row.name] !== false,
-      mode: sessionMode(state, 'skills', sessionId, row.name),
-      effective: decisions.get(row.name) === true,
-    }))
-    return {
-      session: sessionId,
-      skills: {
-        skills: rows,
-        complete,
-      },
-    }
   }
 
   /**
@@ -186,49 +144,12 @@ export function apply(ctx, rawConfig = {}) {
     return stateWarning === undefined ? payload : { ...payload, stateWarning }
   }
 
-  /** MCP 全局快照（设置页）：目录 + 全局默认值 + 展开区用的裸工具名。 */
-  const mcpGlobalPayload = () => {
-    const catalog = mcpCatalog.serverCatalog()
-    return {
-      mcp: {
-        servers: catalog.map((server) => ({
-          name: server.name,
-          transport: server.transport,
-          target: server.target,
-          tools: server.tools.length,
-          toolNames: server.toolNames,
-          connected: server.connected,
-          enabled: state.mcp.global[server.name] !== false,
-        })),
-      },
-    }
-  }
-
-  /** skills 全局快照（设置页）：冷读目录（全局视图，不带 cwd）+ 全局默认值 + 指令文件位置。 */
-  const skillsGlobalPayload = async () => {
-    const { skills, complete } = await readSkillCatalog(ctx, log, undefined)
-    // 项目级技能只属于会话：即使某 provider 在无 cwd 时返回项目行，也不进全局默认页。
-    const visible = skills.filter((row) => !isProjectSource(row.source))
-    return {
-      skills: {
-        skills: visible.map((row) => ({
-          name: row.name,
-          description: row.description,
-          source: row.source,
-          provider: row.provider,
-          invocation: row.invocation,
-          // 虚拟技能没有文件位置（undefined），浏览器半据此隐藏「所在目录」。
-          path: row.path,
-          enabled: state.skills.global[row.name] !== false,
-        })),
-        complete,
-      },
-    }
-  }
-
-  /** 全局快照（设置页）：两类目录 + 全局默认值；状态恢复警告如实带出。 */
+  /** 设置页全局快照：两类目录 + 全局默认值；状态恢复警告如实带出。 */
   const globalSnapshot = async () => {
-    const payload = { ...mcpGlobalPayload(), ...(await skillsGlobalPayload()) }
+    const payload = {
+      ...views.globalMcpView({ catalog: catalogs.mcp(), state }),
+      ...views.globalSkillsView({ catalog: await catalogs.skillsGlobal(), state }),
+    }
     return stateWarning === undefined ? payload : { ...payload, stateWarning }
   }
 
@@ -250,6 +171,26 @@ export function apply(ctx, rawConfig = {}) {
     else await shadows.applyToAgent(agent, changes, skillsCatalog)
   }
 
+  /**
+   * 会话写协议：变更 state → 落盘 → 对运行中的会话立即重算 → 返回同一份快照。
+   * skills 写路径由调用方传入已读目录，避免重复冷读。
+   */
+  const commitSession = async ({ kind, session, mutate, changes, skillsCatalog }) => {
+    mutate()
+    const persisted = persist()
+    await reapply(kind, session, changes, skillsCatalog)
+    return { persisted, payload: await sessionSnapshot(session, { kind, skillsCatalog }) }
+  }
+
+  /** 全局写协议：变更 state → 落盘 → 两个引擎对账 → 返回全局快照。 */
+  const commitGlobal = async (mutate) => {
+    mutate()
+    const persisted = persist()
+    masks.reconcile()
+    await shadows.reconcile()
+    return { persisted, payload: await globalSnapshot() }
+  }
+
   const handlers = {
     sessionSnapshot,
 
@@ -259,10 +200,13 @@ export function apply(ctx, rawConfig = {}) {
       const skillsCatalog = kind === 'skills' ? await readSessionSkills(session) : undefined
       const row = skillsCatalog?.skills.find((entry) => entry.name === item)
       const project = row !== undefined && isProjectSource(row.source)
-      setSessionMode(state, kind, session, item, mode, { project })
-      const persisted = persist()
-      await reapply(kind, session, new Map([[item, mode]]), skillsCatalog)
-      return { persisted, payload: await sessionSnapshot(session, { kind, skillsCatalog }) }
+      return commitSession({
+        kind,
+        session,
+        changes: new Map([[item, mode]]),
+        skillsCatalog,
+        mutate: () => setSessionMode(state, kind, session, item, mode, { project }),
+      })
     },
 
     /**
@@ -275,7 +219,7 @@ export function apply(ctx, rawConfig = {}) {
       let projectItems = []
       let skillsCatalog
       if (kind === 'mcp') {
-        items = mcpCatalog.serverCatalog().map((server) => server.name)
+        items = catalogs.mcp().map((server) => server.name)
       } else {
         skillsCatalog = await readSessionSkills(session)
         items = skillsCatalog.skills.map((row) => row.name)
@@ -283,11 +227,13 @@ export function apply(ctx, rawConfig = {}) {
           .filter((row) => isProjectSource(row.source))
           .map((row) => row.name)
       }
-      setSessionAll(state, kind, session, mode, items, { projectItems })
-      const persisted = persist()
-      const changes = new Map(items.map((name) => [name, mode]))
-      await reapply(kind, session, changes, skillsCatalog)
-      return { persisted, payload: await sessionSnapshot(session, { kind, skillsCatalog }) }
+      return commitSession({
+        kind,
+        session,
+        changes: new Map(items.map((name) => [name, mode])),
+        skillsCatalog,
+        mutate: () => setSessionAll(state, kind, session, mode, items, { projectItems }),
+      })
     },
 
     globalSnapshot,
@@ -297,26 +243,18 @@ export function apply(ctx, rawConfig = {}) {
      * 随后重算全部在线会话：已开始会话因冻结决策表不动（不追溯），空白会话
      * （新会话页背后的提前创建 agent）实时跟随新默认。
      */
-    globalSet: async ({ kind, item, enabled }) => {
-      setGlobalEnabled(state, kind, item, enabled)
-      const persisted = persist()
-      masks.reconcile()
-      await shadows.reconcile()
-      return { persisted, payload: await handlers.globalSnapshot() }
-    },
+    globalSet: async ({ kind, item, enabled }) => commitGlobal(
+      () => setGlobalEnabled(state, kind, item, enabled),
+    ),
 
     /** 全局整组开关；重算语义同 globalSet。项目级技能不在全局目录里。 */
     globalAll: async ({ kind, enabled }) => {
       const items = kind === 'mcp'
-        ? mcpCatalog.serverCatalog().map((server) => server.name)
-        : (await readSkillCatalog(ctx, log, undefined)).skills
+        ? catalogs.mcp().map((server) => server.name)
+        : (await catalogs.skillsGlobal()).skills
           .filter((row) => !isProjectSource(row.source))
           .map((row) => row.name)
-      setGlobalAll(state, kind, enabled, items)
-      const persisted = persist()
-      masks.reconcile()
-      await shadows.reconcile()
-      return { persisted, payload: await handlers.globalSnapshot() }
+      return commitGlobal(() => setGlobalAll(state, kind, enabled, items))
     },
 
     /**
@@ -325,8 +263,7 @@ export function apply(ctx, rawConfig = {}) {
      * 目录不可用时返回 revealed:false + reason，让 UI 显示具体原因。
      */
     revealSkill: async ({ item }) => {
-      const { skills } = await readSkillCatalog(ctx, log, undefined)
-      const row = skills.find((entry) => entry.name === item)
+      const row = await catalogs.skillByName(item)
       if (row === undefined) return { revealed: false, reason: 'unknown-skill' }
       // 虚拟技能（由 provider 直接注册、没有指令文件）没有可打开的目录。
       if (typeof row.path !== 'string' || row.path.length === 0) {

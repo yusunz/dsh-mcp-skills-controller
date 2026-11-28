@@ -175,6 +175,88 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /**
+     * 快照读取协议：phase / attempt / error / notice / 请求序号，以及「旧响应
+     * 不覆盖新请求 / 不属于当前会话的快照丢弃」。会话面与设置页共用。
+     * @param load (signal) => Promise<payload>
+     * @param validate (payload) => boolean
+     * @param key 会话或资源标识；变化时重新取数。
+     * @param enabled 未绑定会话时跳过请求。
+     */
+    function useSnapshot(load, validate, key, enabled = true) {
+      const loadRef = React.useRef(load)
+      const validateRef = React.useRef(validate)
+      loadRef.current = load
+      validateRef.current = validate
+      const [state, setState] = React.useState({ phase: 'loading' })
+      const [attempt, setAttempt] = React.useState(0)
+      const [error, setError] = React.useState()
+      const [notice, setNotice] = React.useState()
+      const requestRef = React.useRef(0)
+
+      const accept = (requestId, controller, payload) => {
+        if (controller.signal.aborted || requestId !== requestRef.current) return false
+        return validateRef.current === undefined || validateRef.current(payload)
+      }
+
+      React.useEffect(() => {
+        if (!enabled) return undefined
+        const requestId = ++requestRef.current
+        setState({ phase: 'loading' })
+        setError(undefined)
+        const controller = new AbortController()
+        loadRef.current(controller.signal).then((payload) => {
+          if (!accept(requestId, controller, payload)) return
+          setState({ phase: 'ready', data: payload })
+          setNotice(undefined)
+        }, (reason) => {
+          if (controller.signal.aborted || requestId !== requestRef.current) return
+          setState({ phase: 'failed', message: reason instanceof Error ? reason.message : String(reason) })
+        })
+        return () => controller.abort()
+      }, [attempt, key, enabled])
+
+      const retry = () => {
+        setState({ phase: 'loading' })
+        setError(undefined)
+        setAttempt((value) => value + 1)
+      }
+
+      const refresh = () => {
+        if (!enabled) return
+        const requestId = ++requestRef.current
+        const controller = new AbortController()
+        loadRef.current(controller.signal).then((payload) => {
+          if (!accept(requestId, controller, payload)) return
+          setState({ phase: 'ready', data: payload })
+        }, () => {})
+      }
+
+      return { state, setState, error, setError, notice, setNotice, requestRef, retry, refresh }
+    }
+
+    /** 写协议：序号校验、busyKey、错误/提示重置；旧写响应不覆盖新状态。 */
+    async function runMutation({
+      requestRef, setBusyKey, setError, setNotice, busy, run, validate, onSuccess,
+    }) {
+      const requestId = ++requestRef.current
+      setBusyKey(busy)
+      setError(undefined)
+      setNotice(undefined)
+      try {
+        const payload = await run()
+        if (requestId !== requestRef.current) return
+        if (validate !== undefined && !validate(payload)) return
+        onSuccess(payload)
+      } catch (reason) {
+        if (requestId === requestRef.current) {
+          setError(reason instanceof Error ? reason.message : String(reason))
+        }
+      } finally {
+        if (requestId === requestRef.current) setBusyKey(undefined)
+      }
+    }
+
     // #endregion
 
     // #region 图标
@@ -638,54 +720,29 @@ window.__ModuleLoader__.load({
       const { sessionId, kind, t, glyph, title, renderRow, renderEmpty, foot } = props
 
       const [open, setOpen] = React.useState(false)
-      const [state, setState] = React.useState({ phase: 'loading' })
-      const [attempt, setAttempt] = React.useState(0)
       // 正在写入的项：'all' 或 '<kind>:<name>'；只有该行（或全部）置灰，不锁整组。
       const [busyKey, setBusyKey] = React.useState()
-      const [error, setError] = React.useState()
-      const [notice, setNotice] = React.useState()
       const rootRef = React.useRef(null)
-      // 请求序号：旧的 GET/写响应晚到时不能覆盖最新一次写入或切换。
-      const requestRef = React.useRef(0)
 
       // 覆盖按会话 id 保存；槽还没给出会话时没有可写的键。
       const scoped = sessionId !== undefined && sessionId !== null && String(sessionId) !== ''
       const sessionKey = scoped ? String(sessionId) : ''
 
       // 读当前会话的合并快照：首次渲染、切换会话与每次重试都读。
-      React.useEffect(() => {
-        if (!scoped) return undefined
-        const requestId = ++requestRef.current
-        setState({ phase: 'loading' })
-        setError(undefined)
-        const controller = new AbortController()
-        api(`/state?session=${encodeURIComponent(sessionKey)}&kind=${kind}`, { signal: controller.signal })
-          .then((payload) => {
-            if (controller.signal.aborted || requestId !== requestRef.current) return
-            // 快照必须属于当前会话，防止切换会话时旧响应覆盖新会话的行。
-            if (payload.session !== undefined && String(payload.session) !== sessionKey) return
-            setState({ phase: 'ready', data: payload })
-            setNotice(undefined)
-          }, (reason) => {
-            if (controller.signal.aborted || requestId !== requestRef.current) return
-            setState({ phase: 'failed', message: reason instanceof Error ? reason.message : String(reason) })
-          })
-        return () => { controller.abort() }
-      }, [scoped, sessionKey, attempt, kind])
+      const snapshot = useSnapshot(
+        (signal) => api(`/state?session=${encodeURIComponent(sessionKey)}&kind=${kind}`, { signal }),
+        (payload) => payload.session === undefined || String(payload.session) === sessionKey,
+        `${scoped}:${sessionKey}:${kind}`,
+        scoped,
+      )
+      const {
+        state, setState, error, setError, notice, setNotice, requestRef, retry, refresh,
+      } = snapshot
 
       // 清单可能在本插件之外变化（服务器重连、skills 热装）；打开浮层时刷新一次，
       // 失败静默 —— 保留已有渲染，不打断用户。
       React.useEffect(() => {
-        if (!open || !scoped) return undefined
-        const requestId = ++requestRef.current
-        const controller = new AbortController()
-        api(`/state?session=${encodeURIComponent(sessionKey)}&kind=${kind}`, { signal: controller.signal })
-          .then((payload) => {
-            if (controller.signal.aborted || requestId !== requestRef.current) return
-            if (payload.session !== undefined && String(payload.session) !== sessionKey) return
-            setState({ phase: 'ready', data: payload })
-          }, () => {})
-        return () => { controller.abort() }
+        if (open && scoped) refresh()
       }, [open, scoped, sessionKey, kind])
 
       // 点击外部或 Esc 关闭。
@@ -728,53 +785,45 @@ window.__ModuleLoader__.load({
       const none = items.length > 0 && effectiveCount === 0
 
       /** 批量设置整组会话覆盖（/session/all，mode 'follow' 即恢复跟随全局）。 */
-      const setAll = async (mode) => {
+      const setAll = (mode) => {
         if (!scoped || busyKey !== undefined) return
-        const requestId = ++requestRef.current
-        setBusyKey('all')
-        setError(undefined)
-        setNotice(undefined)
-        try {
-          const payload = await api('/session/all', {
+        void runMutation({
+          requestRef,
+          setBusyKey,
+          setError,
+          setNotice,
+          busy: 'all',
+          run: () => api('/session/all', {
             method: 'POST',
             payload: { session: sessionKey, kind, mode },
-          })
-          if (requestId !== requestRef.current) return
-          if (payload.session !== undefined && String(payload.session) !== sessionKey) return
-          setState({ phase: 'ready', data: payload })
-          if (payload.persisted === false) setNotice(t('state.unsaved'))
-        } catch (reason) {
-          if (requestId === requestRef.current) {
-            setError(reason instanceof Error ? reason.message : String(reason))
-          }
-        } finally {
-          if (requestId === requestRef.current) setBusyKey(undefined)
-        }
+          }),
+          validate: (payload) => payload.session === undefined || String(payload.session) === sessionKey,
+          onSuccess: (payload) => {
+            setState({ phase: 'ready', data: payload })
+            if (payload.persisted === false) setNotice(t('state.unsaved'))
+          },
+        })
       }
 
       /** 写单个条目的会话覆盖（/session/set）。 */
-      const setMode = async (item, mode) => {
+      const setMode = (item, mode) => {
         if (!scoped || busyKey !== undefined) return
-        const requestId = ++requestRef.current
-        setBusyKey(`${kind}:${item.name}`)
-        setError(undefined)
-        setNotice(undefined)
-        try {
-          const payload = await api('/session/set', {
+        void runMutation({
+          requestRef,
+          setBusyKey,
+          setError,
+          setNotice,
+          busy: `${kind}:${item.name}`,
+          run: () => api('/session/set', {
             method: 'POST',
             payload: { session: sessionKey, kind, item: item.name, mode },
-          })
-          if (requestId !== requestRef.current) return
-          if (payload.session !== undefined && String(payload.session) !== sessionKey) return
-          setState({ phase: 'ready', data: payload })
-          if (payload.persisted === false) setNotice(t('state.unsaved'))
-        } catch (reason) {
-          if (requestId === requestRef.current) {
-            setError(reason instanceof Error ? reason.message : String(reason))
-          }
-        } finally {
-          if (requestId === requestRef.current) setBusyKey(undefined)
-        }
+          }),
+          validate: (payload) => payload.session === undefined || String(payload.session) === sessionKey,
+          onSuccess: (payload) => {
+            setState({ phase: 'ready', data: payload })
+            if (payload.persisted === false) setNotice(t('state.unsaved'))
+          },
+        })
       }
 
       return React.createElement('div', { className: 'msc-wrap', ref: rootRef },
@@ -830,10 +879,7 @@ window.__ModuleLoader__.load({
       React.createElement('button', {
         type: 'button',
         className: 'msc-btn msc-btn-inline',
-        onClick: () => {
-          setState({ phase: 'loading' })
-          setAttempt((value) => value + 1)
-        },
+        onClick: retry,
       }, t('state.retry'))),
 
       data !== undefined && items.length === 0 && renderEmpty,
@@ -966,34 +1012,22 @@ window.__ModuleLoader__.load({
     function GlobalPanel(props) {
       const t = props?.t ?? boundT
 
-      const [state, setState] = React.useState({ phase: 'loading' })
-      const [attempt, setAttempt] = React.useState(0)
       // 正在写入的行标识：'mcp:<name>' / 'skills:<name>' / 'all:<kind>'。
       const [busyKey, setBusyKey] = React.useState()
-      const [error, setError] = React.useState()
-      const [notice, setNotice] = React.useState()
-      // 请求序号：旧 GET 晚到不能覆盖刚完成的写入。
-      const requestRef = React.useRef(0)
       // 展开的行：'mcp:<name>' / 'skills:<name>'；纯 UI 状态，不进 RPC 也不落盘。
       const [expanded, setExpanded] = React.useState(() => new Set())
       // 正在打开目录的技能名；只禁用对应按钮，不阻塞开关。
       const [revealing, setRevealing] = React.useState()
 
       // 全局默认快照：挂载与每次手动刷新都读。
-      React.useEffect(() => {
-        const requestId = ++requestRef.current
-        const controller = new AbortController()
-        api('/global', { signal: controller.signal })
-          .then((payload) => {
-            if (controller.signal.aborted || requestId !== requestRef.current) return
-            setState({ phase: 'ready', data: payload })
-            setNotice(undefined)
-          }, (reason) => {
-            if (controller.signal.aborted || requestId !== requestRef.current) return
-            setState({ phase: 'failed', message: reason instanceof Error ? reason.message : String(reason) })
-          })
-        return () => { controller.abort() }
-      }, [attempt])
+      const snapshot = useSnapshot(
+        (signal) => api('/global', { signal }),
+        () => true,
+        'global',
+      )
+      const {
+        state, setState, error, setError, notice, setNotice, requestRef, retry,
+      } = snapshot
 
       const data = state.phase === 'ready' ? state.data : undefined
       const mcpServers = data?.mcp?.servers ?? []
@@ -1002,27 +1036,23 @@ window.__ModuleLoader__.load({
       const skillsIncomplete = data?.skills?.complete === false
 
       /** 写全局默认；item 省略表示整组。 */
-      const setGlobal = async (kind, item, enabled) => {
+      const setGlobal = (kind, item, enabled) => {
         if (busyKey !== undefined) return
-        const requestId = ++requestRef.current
-        setBusyKey(item === undefined ? `all:${kind}` : `${kind}:${item}`)
-        setError(undefined)
-        setNotice(undefined)
-        try {
-          const payload = await api(item === undefined ? '/global/all' : '/global/set', {
+        void runMutation({
+          requestRef,
+          setBusyKey,
+          setError,
+          setNotice,
+          busy: item === undefined ? `all:${kind}` : `${kind}:${item}`,
+          run: () => api(item === undefined ? '/global/all' : '/global/set', {
             method: 'POST',
             payload: item === undefined ? { kind, enabled } : { kind, item, enabled },
-          })
-          if (requestId !== requestRef.current) return
-          setState({ phase: 'ready', data: payload })
-          if (payload.persisted === false) setNotice(t('state.unsaved'))
-        } catch (reason) {
-          if (requestId === requestRef.current) {
-            setError(reason instanceof Error ? reason.message : String(reason))
-          }
-        } finally {
-          if (requestId === requestRef.current) setBusyKey(undefined)
-        }
+          }),
+          onSuccess: (payload) => {
+            setState({ phase: 'ready', data: payload })
+            if (payload.persisted === false) setNotice(t('state.unsaved'))
+          },
+        })
       }
 
       /** 展开 / 收起某一行；刷新数据不会重置展开状态。 */
@@ -1209,10 +1239,7 @@ window.__ModuleLoader__.load({
         type: 'button',
         className: 'msc-actionButton',
         disabled: busyKey !== undefined,
-        onClick: () => {
-          setState({ phase: 'loading' })
-          setAttempt((value) => value + 1)
-        },
+        onClick: retry,
       }, t('action.refresh'))),
 
       state.phase === 'loading' && React.createElement('p', { className: 'msc-statusText', role: 'status' }, t('state.loading')),
@@ -1221,10 +1248,7 @@ window.__ModuleLoader__.load({
       React.createElement('button', {
         type: 'button',
         className: 'msc-actionButton',
-        onClick: () => {
-          setState({ phase: 'loading' })
-          setAttempt((value) => value + 1)
-        },
+        onClick: retry,
       }, t('state.retry'))),
 
       stateWarning !== undefined && React.createElement('p', {

@@ -20,8 +20,8 @@
  * @module shadows
  */
 
-import { effectiveOn } from './merge.js'
-import { isSessionBlank } from './session.js'
+import { createFrozenRegistry } from './frozen-registry.js'
+import { catalogKey, cwdOf, presetOf } from './session.js'
 import { isProjectSource } from './skill-catalog.js'
 
 /**
@@ -39,73 +39,24 @@ const SHADOWS_KEY = Symbol.for('dsh-mcp-skills-controller.shadows')
  * @returns 引擎句柄。
  */
 export function createSkillShadowEngine({ ctx, log, state, readCatalog }) {
-  /** 会话实际装备的 preset id；旧会话没有记录时传 undefined，由目录读取方保守处理。 */
-  const presetOf = (agent) => {
-    const id = agent?.session?.header?.agentPreset
-    return typeof id === 'string' && id.length > 0 ? id : undefined
-  }
-
-  /** @type {Map<string, { generation: symbol, key: string, disposers: Map<string, () => void>, decisions: Map<string, boolean> }>} */
-  const installed = globalThis[SHADOWS_KEY] ??= new Map()
-
-  /** 本代模块的身份（见 SHADOWS_KEY 注释）。 */
-  const generation = Symbol('mcp-skills-controller shadows generation')
-
-  /** 本代模块亲手装过的会话；卸载时只清理这些。 */
-  const mine = new Set()
-
   /**
-   * 汇总一个会话对给定目录的决策：已开始（非空白）会话已冻结值优先，新技能按
-   * 当前 state 冻结；空白（未开始）会话显式覆盖项钉住，其余项实时跟随当前 state
-   * —— 全局默认变更即时作用于尚未开始的会话。
-   * @param agent 目标 agent（快照对未运行会话传 undefined，按已开始语义处理）。
-   * @param sessionId 会话 id。
-   * @param catalog SkillRow[]。
+   * 跨代共享的冻结决策登记表。遮蔽产物是同名 runtime disposer 差量；登记/决策/
+   * 显式覆盖合并由 frozen-registry 统一。
    */
-  const decisionsFor = (agent, sessionId, catalog) => {
-    const previous = installed.get(sessionId)
-    const blank = isSessionBlank(ctx, agent)
-    const frozen = previous?.decisions
-    const explicit = previous?.explicit
-    const decisions = new Map()
-    for (const row of catalog) {
-      const pinned = blank && explicit?.has(row.name) === true
-        ? frozen?.get(row.name)
-        : undefined
-      if (pinned !== undefined) {
-        decisions.set(row.name, pinned)
-        continue
-      }
-      if (!blank) {
-        const value = frozen?.get(row.name)
-        if (value !== undefined) {
-          decisions.set(row.name, value)
-          continue
-        }
-      }
-      decisions.set(row.name, effectiveOn(state, 'skills', sessionId, row.name, {
-        project: isProjectSource(row.source),
-      }))
-    }
-    return decisions
-  }
+  const registry = createFrozenRegistry({
+    ctx,
+    state,
+    kind: 'skills',
+    symbolKey: SHADOWS_KEY,
+    isProjectRow: (row) => isProjectSource(row.source),
+  })
+  const { installed, generation, decisionsFor, clearSession } = registry
 
   /** 由决策表取遮蔽目标：决策为 false 的技能名，排序后作为指纹。 */
   const targetsFrom = (catalog, decisions) => catalog
     .filter((row) => decisions.get(row.name) === false)
     .map((row) => row.name)
     .sort()
-
-  /** 撤掉某会话的全部遮蔽并丢弃冻结表。 */
-  const clearSession = (sessionId) => {
-    const previous = installed.get(sessionId)
-    if (previous === undefined) return
-    installed.delete(sessionId)
-    for (const dispose of previous.disposers.values()) {
-      try { dispose() } catch {}
-    }
-    previous.disposers.clear()
-  }
 
   /**
    * 按目标清单为一个会话安装遮蔽。**内部方法，入口是 applyFor/applyToAgent。**
@@ -154,9 +105,21 @@ export function createSkillShadowEngine({ ctx, log, state, readCatalog }) {
       try { dispose() } catch {}
     }
     // failed 记录本轮装不上的名字：下一轮早退不成立，差量沿用已装的、重试失败项。
-    const record = { generation, key, disposers: new Map(), decisions, explicit, failed: new Set() }
-    installed.set(sessionId, record)
-    mine.add(sessionId)
+    const record = {
+      generation,
+      key,
+      disposers: new Map(),
+      decisions,
+      explicit,
+      failed: new Set(),
+      release: () => {
+        for (const dispose of record.disposers.values()) {
+          try { dispose() } catch {}
+        }
+        record.disposers.clear()
+      },
+    }
+    registry.register(sessionId, record)
     for (const name of targets) {
       // 差量沿用：同代旧 disposer 仍然有效（遮蔽还在注册表里）。
       const existing = carry.get(name)
@@ -199,16 +162,14 @@ export function createSkillShadowEngine({ ctx, log, state, readCatalog }) {
     /** @type {Map<string, { skills: unknown[], complete: boolean }>} */
     const byCwd = new Map()
     for (const agent of agents) {
-      const cwd = typeof agent.session?.header?.cwd === 'string' ? agent.session.header.cwd : undefined
       const presetId = presetOf(agent)
       // cwd 相同但 preset 不同时目录不同，缓存键必须带上 preset。
-      const cacheKey = `${cwd ?? ''}\u0000${presetId ?? ''}`
-      if (!byCwd.has(cacheKey)) byCwd.set(cacheKey, await readCatalog(cwd, presetId))
+      const cacheKey = catalogKey(cwdOf(agent), presetId)
+      if (!byCwd.has(cacheKey)) byCwd.set(cacheKey, await readCatalog(cwdOf(agent), presetId))
     }
     for (const agent of agents) {
-      const cwd = typeof agent.session?.header?.cwd === 'string' ? agent.session.header.cwd : undefined
       const presetId = presetOf(agent)
-      const catalog = byCwd.get(`${cwd ?? ''}\u0000${presetId ?? ''}`)
+      const catalog = byCwd.get(catalogKey(cwdOf(agent), presetId))
       const sessionId = String(agent.id)
       install(
         agent,
@@ -248,8 +209,7 @@ export function createSkillShadowEngine({ ctx, log, state, readCatalog }) {
   const applyFor = (agent) => {
     const run = chain.then(async () => {
       const sessionId = String(agent.id)
-      const cwd = typeof agent.session?.header?.cwd === 'string' ? agent.session.header.cwd : undefined
-      const catalog = await readCatalog(cwd, presetOf(agent))
+      const catalog = await readCatalog(cwdOf(agent), presetOf(agent))
       install(
         agent,
         catalog.skills,
@@ -273,31 +233,8 @@ export function createSkillShadowEngine({ ctx, log, state, readCatalog }) {
   const applyToAgent = (agent, changes, catalogOverride) => {
     const run = chain.then(async () => {
       const sessionId = String(agent.id)
-      const cwd = typeof agent.session?.header?.cwd === 'string' ? agent.session.header.cwd : undefined
-      const catalog = catalogOverride ?? await readCatalog(cwd, presetOf(agent))
-      const previous = installed.get(sessionId)
-      const frozen = previous?.decisions
-      const explicit = new Set(previous?.explicit ?? [])
-      const decisions = new Map()
-      for (const row of catalog.skills) {
-        const change = changes?.get?.(row.name)
-        if (change === 'on' || change === 'off') {
-          decisions.set(row.name, change === 'on')
-          explicit.add(row.name)
-          continue
-        }
-        if (change === 'follow') {
-          decisions.set(row.name, effectiveOn(state, 'skills', sessionId, row.name, {
-            project: isProjectSource(row.source),
-          }))
-          explicit.delete(row.name)
-          continue
-        }
-        const value = frozen?.get(row.name)
-        decisions.set(row.name, value !== undefined
-          ? value
-          : effectiveOn(state, 'skills', sessionId, row.name, { project: isProjectSource(row.source) }))
-      }
+      const catalog = catalogOverride ?? await readCatalog(cwdOf(agent), presetOf(agent))
+      const { decisions, explicit } = registry.mergeChanges(agent, sessionId, catalog.skills, changes)
       install(agent, catalog.skills, decisions, explicit)
     })
     chain = run.catch(() => {})
@@ -310,12 +247,9 @@ export function createSkillShadowEngine({ ctx, log, state, readCatalog }) {
     applyToAgent,
     /** 供快照使用：生效决策表（空白会话实时跟随，已开始会话显示定型值）。 */
     decisionsFor: (agent, sessionId, catalog) => decisionsFor(agent, sessionId, catalog),
-    /** 某会话当前应遮蔽的技能名（按生效决策）。 */
+    /** @internal 某会话当前应遮蔽的技能名（按生效决策）。 */
     targetsFor: (agent, sessionId, catalog) => targetsFrom(catalog, decisionsFor(agent, sessionId, catalog)),
     clearSession,
-    disposeMine: () => {
-      for (const sessionId of [...mine]) clearSession(sessionId)
-      mine.clear()
-    },
+    disposeMine: registry.disposeMine,
   }
 }

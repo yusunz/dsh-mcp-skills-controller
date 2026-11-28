@@ -30,7 +30,6 @@ DeepSeek Harness (DSH) 插件：用「全局持久化默认 + 会话级覆盖」
 ## 数据与卸载
 
 - 状态文件：`$DSH_HOME/dsh-mcp-skills-controller/state.json`（`DSH_HOME` 缺省为用户主目录下的 `.dsh`）。
-- 从旧版本升级时，若新位置还没有状态文件，会自动读取并复制旧位置 `$DSH_HOME/mcp-skills-controller/state.json` 的内容；旧文件保留，确认无误后可自行删除。
 - 状态文件损坏时，插件会先备份为 `state.json.corrupt-<时间戳>` 再恢复默认，并在设置页提示。
 - 卸载插件即可恢复默认；需要彻底清理时再删除上述状态目录。
 

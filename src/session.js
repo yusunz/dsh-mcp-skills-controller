@@ -1,5 +1,5 @@
 /**
- * 会话状态判定：两个引擎共用的「空白会话」语义。
+ * 会话状态判定：两个引擎共用的「空白会话」语义与 agent header 读取。
  *
  * DSH 的新会话页背后是一个提前创建的空白会话 agent；按「创建时定型」处理会让
  * 定型时点早于用户「新建会话」的心理时点。空白会话应实时跟随当前 state，首个
@@ -23,4 +23,29 @@ export function isSessionBlank(ctx, agent) {
   } catch {
     return false
   }
+}
+
+/**
+ * 会话工作区；未运行或字段缺失时返回 undefined。
+ * @param agent 目标 agent。
+ * @returns {string|undefined}
+ */
+export function cwdOf(agent) {
+  const cwd = agent?.session?.header?.cwd
+  return typeof cwd === 'string' ? cwd : undefined
+}
+
+/**
+ * 会话实际装备的 preset id；旧会话没有记录时返回 undefined。
+ * @param agent 目标 agent。
+ * @returns {string|undefined}
+ */
+export function presetOf(agent) {
+  const id = agent?.session?.header?.agentPreset
+  return typeof id === 'string' && id.length > 0 ? id : undefined
+}
+
+/** 目录缓存键：同一 cwd 下不同 preset 的目录不同。 */
+export function catalogKey(cwd, presetId) {
+  return `${cwd ?? ''}\u0000${presetId ?? ''}`
 }
