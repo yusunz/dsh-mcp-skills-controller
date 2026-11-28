@@ -15,8 +15,8 @@ DeepSeek Harness (DSH) 插件：用「全局持久化默认 + 会话级覆盖」
 
 ## 安装
 
-1. 准备插件的发行包（`.tgz`）。
-2. 在 DSH 的设置 / 插件页选择安装本地 bundle，选中该 `.tgz`。
+1. 从 npm 安装 `dsh-mcp-skills-controller`，或准备本地发行包（`.tgz`）。
+2. 在 DSH 的设置 / 插件页安装该插件；本地包选择对应的 `.tgz`。
 3. 安装后重启 DSH，并刷新页面。
 
 插件面向 DSH `>=0.2.2-rc.5 <0.4.0`。
