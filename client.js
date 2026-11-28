@@ -40,8 +40,6 @@ window.__ModuleLoader__.load({
       'state.saving': '保存中…',
       'state.unsaved': '未写入磁盘',
       'state.corrupt': '状态文件损坏，已备份并恢复默认',
-      'mode.on': '开',
-      'mode.off': '关',
       'global.on': '全局默认：开',
       'global.off': '全局默认：关',
       'badge.all': '全开',
@@ -84,8 +82,6 @@ window.__ModuleLoader__.load({
       'state.saving': 'Saving…',
       'state.unsaved': 'not written to disk',
       'state.corrupt': 'The state file was corrupt; backed up and reset to defaults',
-      'mode.on': 'On',
-      'mode.off': 'Off',
       'global.on': 'Global default: On',
       'global.off': 'Global default: Off',
       'badge.all': 'All on',
@@ -428,28 +424,8 @@ window.__ModuleLoader__.load({
    左侧成一条线），不随描述长度浮动。 */
 .msc-itemSecondaryMain { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .msc-itemSecondaryGlob { flex: none; font-variant-numeric: tabular-nums; }
-/* 三态分段改为两段 [开][关]（跟随走 ↺ 按钮）：轨道用 interactive-bg-hover，
-   选中段用 bg-base + lv1 阴影 —— 与开关 thumb 同一语汇，明暗主题都成立。 */
-.msc-mode { flex: none; display: inline-flex; align-items: center; gap: 2px; align-self: center; }
-.msc-tri {
-  flex: none; display: inline-flex; align-items: center; gap: 2px; padding: 2px;
-  border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-interactive-bg-hover);
-}
-.msc-triSeg {
-  padding: 1px 7px; border: none; border-radius: var(--dsw-radius-xs); outline: none;
-  background: transparent;
-  font-family: var(--dsw-font-family); font-size: 11px; line-height: 16px; font-weight: 500;
-  color: var(--dsw-alias-label-tertiary); cursor: pointer;
-  transition: color 120ms var(--ds-ease-in-out), background-color 120ms var(--ds-ease-in-out);
-}
-.msc-triSeg:hover:not(:disabled):not([data-active="true"]) { color: var(--dsw-alias-label-secondary); }
-.msc-triSeg[data-active="true"] {
-  background: var(--dsw-alias-bg-base);
-  color: var(--dsw-alias-label-primary);
-  box-shadow: var(--dsw-shadow-lv1);
-}
-.msc-triSeg:focus-visible { outline: 2px solid var(--dsw-alias-border-l3); outline-offset: 1px; }
-.msc-triSeg:disabled { cursor: default; }
+/* 会话行与设置页共用官方 Switch 外观：显式覆盖时右侧另起 ↺。 */
+.msc-mode { flex: none; display: inline-flex; align-items: center; gap: 4px; align-self: center; }
 /* 单项恢复跟随：24px 图标按钮，仅覆盖存在时出现。 */
 .msc-follow {
   box-sizing: border-box; display: inline-flex;
@@ -644,24 +620,28 @@ window.__ModuleLoader__.load({
       return React.createElement(SpriteIcon, { name: 'refresh-outline', size })
     }
 
-    /** 两段模式选择 [开][关]：高亮永远是当前实际生效值 —— 没有覆盖时高亮的就是
-     *  全局状态；一旦存在显式覆盖，段旁出现 ↺ 单项恢复跟随全局。 */
-    function ModeControl({ value, name, busy, followable, onFollow, onChange, t }) {
-      const modes = [
-        ['on', t('mode.on')],
-        ['off', t('mode.off')],
-      ]
-      return React.createElement('div', { className: 'msc-mode', role: 'group', 'aria-label': name },
-      React.createElement('div', { className: 'msc-tri' },
-      modes.map(([mode, label]) => React.createElement('button', {
-        key: mode,
+    /** 官方 Switch 外观的通用按钮：会话行与设置页共用同一尺寸、焦点与禁用态。 */
+    function SwitchButton({ checked, label, disabled, onClick }) {
+      return React.createElement('button', {
         type: 'button',
-        className: 'msc-triSeg',
-        'data-active': String(value === mode),
-        'aria-pressed': String(value === mode),
+        className: 'msc-switch',
+        role: 'switch',
+        'aria-checked': String(checked === true),
+        'aria-label': label,
+        disabled: disabled === true,
+        onClick,
+      })
+    }
+
+    /** 会话行开关：显示当前实际生效值；有显式覆盖时右侧出现 ↺ 恢复跟随。 */
+    function ModeControl({ checked, name, busy, followable, onFollow, onChange, t }) {
+      return React.createElement('div', { className: 'msc-mode' },
+      React.createElement(SwitchButton, {
+        checked,
+        label: name,
         disabled: busy === true,
-        onClick: () => { onChange(mode) },
-      }, label))),
+        onClick: () => { onChange(checked === true ? 'off' : 'on') },
+      }),
       followable && React.createElement('button', {
         type: 'button',
         className: 'msc-follow',
@@ -928,7 +908,7 @@ window.__ModuleLoader__.load({
       React.createElement(ModeControl, {
         // 控件显示「当前实际生效值」：无覆盖时即全局状态；有覆盖时是显式值，
         // 此时出现 ↺ 单项恢复跟随。
-        value: item.effective === false ? 'off' : 'on',
+        checked: item.effective === true,
         name: item.name,
         busy,
         followable: item.mode !== 'follow',
@@ -957,7 +937,7 @@ window.__ModuleLoader__.load({
       !project && React.createElement('span', { className: 'msc-itemSecondaryGlob' },
       item.global === true ? t('global.on') : t('global.off')))),
       React.createElement(ModeControl, {
-        value: item.effective === false ? 'off' : 'on',
+        checked: item.effective === true,
         name: item.name,
         busy,
         // 项目级技能没有「跟随全局」可恢复：不显示 ↺，点「开」即回到默认开。
@@ -1149,12 +1129,9 @@ window.__ModuleLoader__.load({
         React.createElement('div', { className: 'msc-rowDesc' }, meta)),
         React.createElement('div', { className: 'msc-rowActions' },
         React.createElement(ExpandIndicator, { open, t }),
-        React.createElement('button', {
-          type: 'button',
-          className: 'msc-switch',
-          role: 'switch',
-          'aria-checked': String(server.enabled === true),
-          'aria-label': server.name,
+        React.createElement(SwitchButton, {
+          checked: server.enabled === true,
+          label: server.name,
           disabled: busyKey !== undefined,
           onClick: (event) => {
             // 开关是行内独立动作：阻止冒泡，避免点开关时同时展开/收起详情。
@@ -1203,12 +1180,9 @@ window.__ModuleLoader__.load({
         React.createElement('div', { className: 'msc-rowDesc' }, skill.description ?? '')),
         React.createElement('div', { className: 'msc-rowActions' },
         React.createElement(ExpandIndicator, { open, t }),
-        React.createElement('button', {
-          type: 'button',
-          className: 'msc-switch',
-          role: 'switch',
-          'aria-checked': String(skill.enabled === true),
-          'aria-label': skill.name,
+        React.createElement(SwitchButton, {
+          checked: skill.enabled === true,
+          label: skill.name,
           disabled: busyKey !== undefined,
           onClick: (event) => {
             // 开关是行内独立动作：阻止冒泡，避免点开关时同时展开/收起详情。
