@@ -9,6 +9,7 @@ check.md
 !/README.md
 reference/
 releases/
+tests/
 *.tgz
 
 # 依赖与产物
