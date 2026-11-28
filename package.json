@@ -1,0 +1,58 @@
+{
+  "name": "dsh-mcp-skills-controller",
+  "version": "0.1.0",
+  "description": "以「全局持久化默认 + 会话级三态覆盖」统一管理 MCP 服务器与 skills 的注入可见性；零侵入，不改任何配置文件。",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "src",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "icon": "./icon.svg",
+  "engines": {
+    "dsh": ">=0.2.2-rc.5 <0.4.0"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  },
+  "license": "MIT",
+  "author": "dsh-mcp-skills-controller contributors",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "mcp",
+    "skills"
+  ],
+  "scripts": {
+    "check": "node --check index.js && node --check client.js && node --check src/merge.js && node --check src/state.js && node --check src/mcp-catalog.js && node --check src/skill-catalog.js && node --check src/session.js && node --check src/agent-hooks.js && node --check src/masks.js && node --check src/shadows.js && node --check src/reveal.js && node --check src/rpc.js",
+    "test": "node tests/merge-test.mjs && node tests/state-test.mjs && node tests/mcp-catalog-test.mjs && node tests/skill-catalog-test.mjs && node tests/masks-test.mjs && node tests/shadows-test.mjs && node tests/agent-hooks-test.mjs && node tests/reveal-test.mjs && node tests/rpc-test.mjs && node tests/contract-test.mjs",
+    "prepack": "npm run check",
+    "prepublishOnly": "npm run check && npm test"
+  }
+}

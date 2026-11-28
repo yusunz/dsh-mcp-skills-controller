@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+  <!-- 滑杆组：上轨表示 MCP 服务器注入，下轨表示 skills 注入，圆点即开关位置 -->
+  <path d="M3 7h18M3 17h18" />
+  <circle cx="9" cy="7" r="2.6" />
+  <circle cx="15" cy="17" r="2.6" />
+</svg>

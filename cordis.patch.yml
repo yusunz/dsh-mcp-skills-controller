@@ -1,0 +1,7 @@
+# 插件挂载：一行 insert，零侵入。所有行为由状态文件与运行时掩码/遮蔽实现，
+# 不改写任何既有配置条目。config 仅供宿主半 resolveConfig 读取（无静态 schema）。
+- insert:
+    - id: mcp-skills-controller
+      name: dsh-mcp-skills-controller
+      config:
+        sharedResourceTools: true

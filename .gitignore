@@ -1,0 +1,15 @@
+# 本地文档与参照物不进仓库（根目录只发布 README）
+AGENTS.md
+PROJECT_LOG.md
+PLAN.md
+ARCHITECTURE.md
+PROJECT_SPEC.md
+check.md
+/*.md
+!/README.md
+reference/
+releases/
+*.tgz
+
+# 依赖与产物
+node_modules/
