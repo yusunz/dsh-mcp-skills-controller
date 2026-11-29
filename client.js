@@ -40,6 +40,8 @@ window.__ModuleLoader__.load({
       'action.followItem': '恢复跟随全局默认',
       'action.allOn': '全部开',
       'action.allOff': '全部关',
+      'action.groupOn': '分组开',
+      'action.groupOff': '分组关',
       'state.loading': '读取中…',
       'state.failed': '读取失败',
       'state.retry': '重试',
@@ -86,6 +88,8 @@ window.__ModuleLoader__.load({
       'action.followItem': 'Follow global default',
       'action.allOn': 'All on',
       'action.allOff': 'All off',
+      'action.groupOn': 'Group on',
+      'action.groupOff': 'Group off',
       'state.loading': 'Loading…',
       'state.failed': 'Load failed',
       'state.retry': 'Retry',
@@ -1241,23 +1245,30 @@ window.__ModuleLoader__.load({
         }, t('action.reveal')))))
       }
 
-      /** 单个来源分组：组头标签 + 组内批量开关（全开时点一下全关，否则全开）。 */
+      /** 单个来源分组：组头标签 + 分组开 / 分组关两个按钮。 */
       const renderSkillGroup = ({ group, rows }) => {
         const label = t(`group.${group}`)
-        const allOn = rows.every((row) => row.enabled === true)
-        const action = allOn ? t('action.allOff') : t('action.allOn')
         return React.createElement('div', { key: group, className: 'msc-group' },
         React.createElement('div', { className: 'msc-groupHead' },
         React.createElement('h4', { className: 'msc-groupTitle' }, label),
         React.createElement('span', { className: 'msc-spacer' }),
+        React.createElement('span', { className: 'msc-sectionActions' },
         React.createElement('button', {
           type: 'button',
           className: 'msc-actionButton',
           disabled: busyKey !== undefined,
-          title: `${label} — ${action}`,
-          'aria-label': `${label} — ${action}`,
-          onClick: () => { void setGlobal('skills', undefined, !allOn, group) },
-        }, action)),
+          title: `${label} — ${t('action.groupOn')}`,
+          'aria-label': `${label} — ${t('action.groupOn')}`,
+          onClick: () => { void setGlobal('skills', undefined, true, group) },
+        }, t('action.groupOn')),
+        React.createElement('button', {
+          type: 'button',
+          className: 'msc-actionButton',
+          disabled: busyKey !== undefined,
+          title: `${label} — ${t('action.groupOff')}`,
+          'aria-label': `${label} — ${t('action.groupOff')}`,
+          onClick: () => { void setGlobal('skills', undefined, false, group) },
+        }, t('action.groupOff')))),
         React.createElement('div', { className: 'msc-card' }, rows.map(renderSkillRow)))
       }
 
