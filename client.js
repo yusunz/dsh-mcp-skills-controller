@@ -71,6 +71,8 @@ window.__ModuleLoader__.load({
       'reveal.unknownSkill': '技能已不存在',
       'reveal.noPath': '该技能没有文件位置',
       'reveal.missingDirectory': '目录已不存在',
+      'reveal.packed': '该技能打包在应用内，没有可打开的本地目录',
+      'path.packed': '打包内',
       'reveal.failed': '打开目录失败',
     }
 
@@ -119,6 +121,8 @@ window.__ModuleLoader__.load({
       'reveal.unknownSkill': 'The skill no longer exists',
       'reveal.noPath': 'This skill has no file location',
       'reveal.missingDirectory': 'The folder no longer exists',
+      'reveal.packed': 'This skill is packaged inside the app and has no local folder to open',
+      'path.packed': 'Packaged',
       'reveal.failed': 'Could not open the folder',
     }
 
@@ -587,7 +591,9 @@ window.__ModuleLoader__.load({
 .msc-detailMeta { color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px; }
 .msc-detailEmpty { color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 18px; }
 .msc-toolList { display: flex; flex-wrap: wrap; gap: 6px; }
-.msc-pathRow { display: flex; align-items: center; gap: 10px; margin-top: 2px; }
+.msc-pathRow { display: flex; align-items: flex-start; gap: 10px; margin-top: 2px; }
+/* 长路径会折行；动作按钮不参与收缩，避免「所在目录」被压成两行。 */
+.msc-pathRow .msc-actionButton { flex: none; white-space: nowrap; }
 .msc-path {
   flex: 1 1 auto; min-width: 0;
   color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px;
@@ -724,6 +730,7 @@ window.__ModuleLoader__.load({
     /** reveal 失败原因 → 本地化文案；未知原因回退通用提示。 */
     function revealFailureText(reason, t) {
       if (reason === 'no-path') return t('reveal.noPath')
+      if (reason === 'packed') return t('reveal.packed')
       if (reason === 'missing-directory') return t('reveal.missingDirectory')
       if (reason === 'unknown-skill') return t('reveal.unknownSkill')
       return t('reveal.failed')
@@ -1221,6 +1228,7 @@ window.__ModuleLoader__.load({
       const renderSkillRow = (skill) => {
         const open = isExpanded('skills', skill.name)
         const path = typeof skill.path === 'string' && skill.path.length > 0 ? skill.path : undefined
+        const packed = skill.packed === true
         const meta = [skill.source, skill.provider]
           .filter((part) => part !== undefined && part !== null && part !== '')
           .join(' · ')
@@ -1259,15 +1267,18 @@ window.__ModuleLoader__.load({
         open && React.createElement('div', { className: 'msc-rowDetail' },
         React.createElement('div', { className: 'msc-detailDesc' }, skill.description ?? ''),
         meta !== '' && React.createElement('div', { className: 'msc-detailMeta' }, meta),
-        // 虚拟技能没有指令文件，展开区不显示位置行与按钮。
+        // 虚拟技能没有指令文件，展开区不显示位置行；asar 内的路径不可被文件管理器打开，
+        // 只显示路径与「打包内」标签，不给出必然失败的动作按钮。
         path !== undefined && React.createElement('div', { className: 'msc-pathRow' },
         React.createElement('span', { className: 'msc-path' }, path),
-        React.createElement('button', {
-          type: 'button',
-          className: 'msc-actionButton',
-          disabled: revealing === skill.name,
-          onClick: () => { void revealSkill(skill.name) },
-        }, t('action.reveal')))))
+        packed
+          ? React.createElement('span', { className: 'msc-tag' }, t('path.packed'))
+          : React.createElement('button', {
+            type: 'button',
+            className: 'msc-actionButton',
+            disabled: revealing === skill.name,
+            onClick: () => { void revealSkill(skill.name) },
+          }, t('action.reveal')))))
       }
 
       /** 单个来源分组：组头标签 + 三态开关（开 / 关 / 部分开启）。 */

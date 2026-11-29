@@ -50,7 +50,7 @@
     "skills"
   ],
   "scripts": {
-    "check": "node --check index.js && node --check client.js && node --check src/merge.js && node --check src/state.js && node --check src/mcp-catalog.js && node --check src/skill-catalog.js && node --check src/skill-origin.js && node --check src/session.js && node --check src/frozen-registry.js && node --check src/catalogs.js && node --check src/views.js && node --check src/agent-hooks.js && node --check src/masks.js && node --check src/shadows.js && node --check src/reveal.js && node --check src/rpc.js",
+    "check": "node --check index.js && node --check client.js && node --check src/merge.js && node --check src/state.js && node --check src/mcp-catalog.js && node --check src/skill-catalog.js && node --check src/skill-origin.js && node --check src/skill-path.js && node --check src/session.js && node --check src/frozen-registry.js && node --check src/catalogs.js && node --check src/views.js && node --check src/agent-hooks.js && node --check src/masks.js && node --check src/shadows.js && node --check src/reveal.js && node --check src/rpc.js",
     "test": "node tests/merge-test.mjs && node tests/state-test.mjs && node tests/mcp-catalog-test.mjs && node tests/skill-catalog-test.mjs && node tests/skill-origin-test.mjs && node tests/masks-test.mjs && node tests/shadows-test.mjs && node tests/frozen-registry-test.mjs && node tests/views-test.mjs && node tests/agent-hooks-test.mjs && node tests/reveal-test.mjs && node tests/rpc-test.mjs && node tests/contract-test.mjs",
     "prepack": "npm run check",
     "prepublishOnly": "npm run check"

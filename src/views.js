@@ -12,6 +12,7 @@
 
 import { sessionMode } from './merge.js'
 import { skillGroupOf, skillOrigin } from './skill-origin.js'
+import { isPackedPath } from './skill-path.js'
 
 /**
  * 目录行 → 快照分类字段。返回值即 payload 的三枚键，避免两处各算一遍。
@@ -97,6 +98,8 @@ export function globalSkillsView({ catalog, state }) {
           provider: row.provider,
           invocation: row.invocation,
           path: row.path,
+          // asar 内的路径在系统文件管理器里不可进入；客户端据此隐藏「所在目录」。
+          packed: isPackedPath(row.path),
           ...skillFacts(row.source),
           enabled: state.skills.global[row.name] !== false,
         })),

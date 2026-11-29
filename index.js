@@ -30,6 +30,7 @@ import {
 import { loadStateReport, saveState } from './src/state.js'
 import { createCatalogs } from './src/catalogs.js'
 import { isProjectSource, skillGroupOf, skillOrigin } from './src/skill-origin.js'
+import { isPackedPath } from './src/skill-path.js'
 import { createMcpMaskEngine } from './src/masks.js'
 import { createSkillShadowEngine } from './src/shadows.js'
 import * as views from './src/views.js'
@@ -279,6 +280,8 @@ export function apply(ctx, rawConfig = {}) {
       if (typeof row.path !== 'string' || row.path.length === 0) {
         return { revealed: false, reason: 'no-path' }
       }
+      // 打包在 app.asar 内的技能：ctx.fs 能读，但文件管理器进不去归档。
+      if (isPackedPath(row.path)) return { revealed: false, reason: 'packed' }
       const directory = dirname(row.path)
       if (!existsSync(directory)) return { revealed: false, reason: 'missing-directory' }
       await openDirectory(directory)
