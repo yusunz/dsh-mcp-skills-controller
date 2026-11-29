@@ -506,15 +506,14 @@ window.__ModuleLoader__.load({
   border-radius: var(--dsw-radius-xl);
   padding: 2px 14px;
 }
-.msc-sectionHead { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.msc-sectionHead { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; padding: 0 14px; }
 /* 动作按钮组：间距取 models 的 .rowActions（gap 4px）。 */
-.msc-sectionActions { display: inline-flex; align-items: center; gap: 4px; flex: none; }
 .msc-sectionTitle { margin: 0; font-size: 12px; line-height: 18px; font-weight: 500; color: var(--dsw-alias-label-secondary); }
 .msc-spacer { flex: 1; }
 /* 设置页 skills 分组：组头（标签 + 三态开关）与组卡片分开；组与组之间留出呼吸。 */
 .msc-group { display: flex; flex-direction: column; gap: 8px; }
 .msc-group + .msc-group { margin-top: 20px; }
-.msc-groupHead { display: flex; align-items: center; gap: 12px; }
+.msc-groupHead { display: flex; align-items: center; gap: 12px; padding: 0 14px; }
 .msc-groupTitle { margin: 0; font-size: 12px; line-height: 18px; font-weight: 500; color: var(--dsw-alias-label-secondary); }
 /* 动作按钮：逐值照抄 ui-settings-models 的紧凑 secondary 按钮
    （提供方行的紧凑 secondary 按钮）——box-sizing、28px 高、0 10px、radius-sm、
@@ -655,7 +654,15 @@ window.__ModuleLoader__.load({
       return React.createElement(SpriteIcon, { name: 'refresh-outline', size })
     }
 
-    /** 官方 Switch 外观的通用按钮：会话行、设置页行与组头共用。
+    /** 一组布尔值的聚合：全开 true、全关 false、混合 'mixed'；空组按 false。 */
+    function bulkState(values) {
+      if (values.length === 0) return false
+      if (values.every((value) => value === true)) return true
+      if (values.every((value) => value !== true)) return false
+      return 'mixed'
+    }
+
+    /** 官方 Switch 外观的通用按钮：会话行、设置页行、区块头与组头共用。
      *  checked 为 true / false / 'mixed'；mixed（部分开启）挂 aria-checked 的第三态。 */
     function SwitchButton({ checked, label, disabled, onClick, title }) {
       const ariaChecked = checked === 'mixed' ? 'mixed' : checked === true ? 'true' : 'false'
@@ -1137,23 +1144,22 @@ window.__ModuleLoader__.load({
         }
       }
 
-      /** 区块头：组标题（原生 modelCatalogTitle 基准）+ 右侧 secondary 动作按钮。 */
-      const renderSectionHead = (titleKey, kind) => React.createElement('div', { className: 'msc-sectionHead' },
-      React.createElement('h3', { className: 'msc-sectionTitle' }, t(titleKey)),
-      React.createElement('span', { className: 'msc-spacer' }),
-      React.createElement('span', { className: 'msc-sectionActions' },
-      React.createElement('button', {
-        type: 'button',
-        className: 'msc-actionButton',
-        disabled: busyKey !== undefined,
-        onClick: () => { void setGlobal(kind, undefined, true) },
-      }, t('action.allOn')),
-      React.createElement('button', {
-        type: 'button',
-        className: 'msc-actionButton',
-        disabled: busyKey !== undefined,
-        onClick: () => { void setGlobal(kind, undefined, false) },
-      }, t('action.allOff'))))
+      /** 区块头：标题 + 与条目开关右缘对齐的三态开关（无条目时不显示）。 */
+      const renderSectionHead = (titleKey, kind) => {
+        const rows = kind === 'mcp' ? mcpServers : skills
+        const state = bulkState(rows.map((row) => row.enabled === true))
+        const action = state === true ? t('action.allOff') : t('action.allOn')
+        return React.createElement('div', { className: 'msc-sectionHead' },
+        React.createElement('h3', { className: 'msc-sectionTitle' }, t(titleKey)),
+        React.createElement('span', { className: 'msc-spacer' }),
+        rows.length > 0 && React.createElement(SwitchButton, {
+          checked: state,
+          label: t(titleKey),
+          title: `${t(titleKey)} — ${action}`,
+          disabled: busyKey !== undefined,
+          onClick: () => { void setGlobal(kind, undefined, state !== true) },
+        }))
+      }
 
       /** 全局 MCP 行：主行（题 + 说明 + 展开/开关）+ 展开后的工具列表。 */
       const renderMcpRow = (server) => {
@@ -1267,10 +1273,8 @@ window.__ModuleLoader__.load({
       /** 单个来源分组：组头标签 + 三态开关（开 / 关 / 部分开启）。 */
       const renderSkillGroup = ({ group, rows }) => {
         const label = t(`group.${group}`)
-        const allOn = rows.every((row) => row.enabled === true)
-        const allOff = rows.every((row) => row.enabled !== true)
-        const state = allOn ? true : allOff ? false : 'mixed'
-        const action = allOn ? t('action.groupOff') : t('action.groupOn')
+        const state = bulkState(rows.map((row) => row.enabled === true))
+        const action = state === true ? t('action.groupOff') : t('action.groupOn')
         return React.createElement('div', { key: group, className: 'msc-group' },
         React.createElement('div', { className: 'msc-groupHead' },
         React.createElement('h4', { className: 'msc-groupTitle' }, label),
@@ -1280,7 +1284,7 @@ window.__ModuleLoader__.load({
           label,
           title: `${label} — ${action}`,
           disabled: busyKey !== undefined,
-          onClick: () => { void setGlobal('skills', undefined, !allOn, group) },
+          onClick: () => { void setGlobal('skills', undefined, state !== true, group) },
         })),
         React.createElement('div', { className: 'msc-card' }, rows.map(renderSkillRow)))
       }
