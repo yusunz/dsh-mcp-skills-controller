@@ -506,14 +506,14 @@ window.__ModuleLoader__.load({
   border-radius: var(--dsw-radius-xl);
   padding: 2px 14px;
 }
-.msc-sectionHead { display: flex; align-items: center; gap: 12px; margin-bottom: 4px; }
+.msc-sectionHead { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
 /* 动作按钮组：间距取 models 的 .rowActions（gap 4px）。 */
 .msc-sectionActions { display: inline-flex; align-items: center; gap: 4px; flex: none; }
 .msc-sectionTitle { margin: 0; font-size: 12px; line-height: 18px; font-weight: 500; color: var(--dsw-alias-label-secondary); }
 .msc-spacer { flex: 1; }
-/* 设置页 skills 分组：组头（标签 + 组内批量开关）与组卡片分开。 */
-.msc-group { display: flex; flex-direction: column; gap: 6px; }
-.msc-group + .msc-group { margin-top: 14px; }
+/* 设置页 skills 分组：组头（标签 + 三态开关）与组卡片分开；组与组之间留出呼吸。 */
+.msc-group { display: flex; flex-direction: column; gap: 8px; }
+.msc-group + .msc-group { margin-top: 20px; }
 .msc-groupHead { display: flex; align-items: center; gap: 12px; }
 .msc-groupTitle { margin: 0; font-size: 12px; line-height: 18px; font-weight: 500; color: var(--dsw-alias-label-secondary); }
 /* 动作按钮：逐值照抄 ui-settings-models 的紧凑 secondary 按钮
@@ -618,6 +618,22 @@ window.__ModuleLoader__.load({
 }
 .msc-switch[aria-checked="false"]::after { background: var(--dsw-alias-switch-thumb); }
 .msc-switch[aria-checked="true"]::after { transform: translateX(16px); }
+/* 部分开启：白色轨道 + 左侧空心圈 + 右侧实心点，不显示常规滑块。
+   空心圈与实心点用 label-primary-foreground（深色主题为黑、浅色主题为白），
+   与官方「开」态滑块同色；轨道沿用 brand-primary，保持和开态同一视觉家族。 */
+.msc-switch[aria-checked="mixed"] { background: var(--dsw-alias-brand-primary); }
+.msc-switch[aria-checked="mixed"]::before {
+  content: ""; position: absolute; left: 3px; top: 3px;
+  width: 10px; height: 10px; box-sizing: border-box;
+  border: 2px solid var(--dsw-alias-label-primary-foreground);
+  border-radius: 50%; corner-shape: round;
+  background: transparent;
+}
+.msc-switch[aria-checked="mixed"]::after {
+  position: absolute; left: auto; right: 3px; top: 3px;
+  width: 10px; height: 10px; transform: none;
+  background: var(--dsw-alias-label-primary-foreground);
+}
 @media (prefers-reduced-motion: reduce) { .msc-switch::after { transition: none; } }
 .msc-emptyCard {
   padding: 12px;
@@ -639,14 +655,17 @@ window.__ModuleLoader__.load({
       return React.createElement(SpriteIcon, { name: 'refresh-outline', size })
     }
 
-    /** 官方 Switch 外观的通用按钮：会话行与设置页共用同一尺寸、焦点与禁用态。 */
-    function SwitchButton({ checked, label, disabled, onClick }) {
+    /** 官方 Switch 外观的通用按钮：会话行、设置页行与组头共用。
+     *  checked 为 true / false / 'mixed'；mixed（部分开启）挂 aria-checked 的第三态。 */
+    function SwitchButton({ checked, label, disabled, onClick, title }) {
+      const ariaChecked = checked === 'mixed' ? 'mixed' : checked === true ? 'true' : 'false'
       return React.createElement('button', {
         type: 'button',
         className: 'msc-switch',
         role: 'switch',
-        'aria-checked': String(checked === true),
+        'aria-checked': ariaChecked,
         'aria-label': label,
+        title,
         disabled: disabled === true,
         onClick,
       })
@@ -1245,30 +1264,24 @@ window.__ModuleLoader__.load({
         }, t('action.reveal')))))
       }
 
-      /** 单个来源分组：组头标签 + 分组开 / 分组关两个按钮。 */
+      /** 单个来源分组：组头标签 + 三态开关（开 / 关 / 部分开启）。 */
       const renderSkillGroup = ({ group, rows }) => {
         const label = t(`group.${group}`)
+        const allOn = rows.every((row) => row.enabled === true)
+        const allOff = rows.every((row) => row.enabled !== true)
+        const state = allOn ? true : allOff ? false : 'mixed'
+        const action = allOn ? t('action.groupOff') : t('action.groupOn')
         return React.createElement('div', { key: group, className: 'msc-group' },
         React.createElement('div', { className: 'msc-groupHead' },
         React.createElement('h4', { className: 'msc-groupTitle' }, label),
         React.createElement('span', { className: 'msc-spacer' }),
-        React.createElement('span', { className: 'msc-sectionActions' },
-        React.createElement('button', {
-          type: 'button',
-          className: 'msc-actionButton',
+        React.createElement(SwitchButton, {
+          checked: state,
+          label,
+          title: `${label} — ${action}`,
           disabled: busyKey !== undefined,
-          title: `${label} — ${t('action.groupOn')}`,
-          'aria-label': `${label} — ${t('action.groupOn')}`,
-          onClick: () => { void setGlobal('skills', undefined, true, group) },
-        }, t('action.groupOn')),
-        React.createElement('button', {
-          type: 'button',
-          className: 'msc-actionButton',
-          disabled: busyKey !== undefined,
-          title: `${label} — ${t('action.groupOff')}`,
-          'aria-label': `${label} — ${t('action.groupOff')}`,
-          onClick: () => { void setGlobal('skills', undefined, false, group) },
-        }, t('action.groupOff')))),
+          onClick: () => { void setGlobal('skills', undefined, !allOn, group) },
+        })),
         React.createElement('div', { className: 'msc-card' }, rows.map(renderSkillRow)))
       }
 
