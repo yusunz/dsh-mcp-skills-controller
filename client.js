@@ -72,7 +72,6 @@ window.__ModuleLoader__.load({
       'reveal.noPath': '该技能没有文件位置',
       'reveal.missingDirectory': '目录已不存在',
       'reveal.packed': '该技能打包在应用内，没有可打开的本地目录',
-      'path.packed': '打包内',
       'reveal.failed': '打开目录失败',
     }
 
@@ -122,7 +121,6 @@ window.__ModuleLoader__.load({
       'reveal.noPath': 'This skill has no file location',
       'reveal.missingDirectory': 'The folder no longer exists',
       'reveal.packed': 'This skill is packaged inside the app and has no local folder to open',
-      'path.packed': 'Packaged',
       'reveal.failed': 'Could not open the folder',
     }
 
@@ -1268,17 +1266,15 @@ window.__ModuleLoader__.load({
         React.createElement('div', { className: 'msc-detailDesc' }, skill.description ?? ''),
         meta !== '' && React.createElement('div', { className: 'msc-detailMeta' }, meta),
         // 虚拟技能没有指令文件，展开区不显示位置行；asar 内的路径不可被文件管理器打开，
-        // 只显示路径与「打包内」标签，不给出必然失败的动作按钮。
+        // 只显示路径，不给出必然失败的动作按钮。
         path !== undefined && React.createElement('div', { className: 'msc-pathRow' },
         React.createElement('span', { className: 'msc-path' }, path),
-        packed
-          ? React.createElement('span', { className: 'msc-tag' }, t('path.packed'))
-          : React.createElement('button', {
-            type: 'button',
-            className: 'msc-actionButton',
-            disabled: revealing === skill.name,
-            onClick: () => { void revealSkill(skill.name) },
-          }, t('action.reveal')))))
+        !packed && React.createElement('button', {
+          type: 'button',
+          className: 'msc-actionButton',
+          disabled: revealing === skill.name,
+          onClick: () => { void revealSkill(skill.name) },
+        }, t('action.reveal')))))
       }
 
       /** 单个来源分组：组头标签 + 三态开关（开 / 关 / 部分开启）。 */
