@@ -23,16 +23,6 @@
  */
 
 /**
- * 是否项目级技能：DSH skill-filesystem 的项目根来源是 `project-dsh`
- * （`<projectRoot>/.dsh/skills`）与 `project-agents`（`<projectRoot>/.agents/skills`）。
- * 项目级技能只在会话级出现，没有全局默认，忽略 state.skills.global。
- * @param source 技能的 source 标签。
- */
-export function isProjectSource(source) {
-  return typeof source === 'string' && source.startsWith('project-')
-}
-
-/**
  * 冷读一次技能目录。
  * @param ctx 插件上下文（经 `ctx.get` 机会式获取 `skills` 与 `agentPresets`）。
  * @param log 日志对象（可为 console）。

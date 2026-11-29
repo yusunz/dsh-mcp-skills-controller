@@ -17,6 +17,8 @@ window.__ModuleLoader__.load({
     const NS = 'mcp-skills-controller'
     const API = '/mcp-skills-controller/api'
     const TOKEN_META = 'dsh-mcp-skills-controller'
+    // 设置页 skills 展示分组顺序；项目级只属于会话，不进入全局面板。
+    const SKILL_GROUP_ORDER = ['user', 'plugin', 'preset', 'other']
 
     // settings.section 槽位按契约不声明 locale 字段，拿不到槽注入的 t；
     // apply 时绑定一份模块级兜底，GlobalPanel 内 `props.t ?? boundT`。
@@ -30,6 +32,10 @@ window.__ModuleLoader__.load({
       'scope.session': '仅本会话生效',
       'scope.default': '将用于之后新建的会话',
       'scope.project': '项目',
+      'group.user': '用户',
+      'group.plugin': '插件',
+      'group.preset': '预设',
+      'group.other': '其他',
       'action.followAll': '跟随全局',
       'action.followItem': '恢复跟随全局默认',
       'action.allOn': '全部开',
@@ -72,6 +78,10 @@ window.__ModuleLoader__.load({
       'scope.session': 'This conversation only',
       'scope.default': 'Applies to new conversations from here',
       'scope.project': 'Project',
+      'group.user': 'Users',
+      'group.plugin': 'Plugins',
+      'group.preset': 'Preset',
+      'group.other': 'Other',
       'action.followAll': 'Follow global',
       'action.followItem': 'Follow global default',
       'action.allOn': 'All on',
@@ -497,6 +507,11 @@ window.__ModuleLoader__.load({
 .msc-sectionActions { display: inline-flex; align-items: center; gap: 4px; flex: none; }
 .msc-sectionTitle { margin: 0; font-size: 12px; line-height: 18px; font-weight: 500; color: var(--dsw-alias-label-secondary); }
 .msc-spacer { flex: 1; }
+/* 设置页 skills 分组：组头（标签 + 组内批量开关）与组卡片分开。 */
+.msc-group { display: flex; flex-direction: column; gap: 6px; }
+.msc-group + .msc-group { margin-top: 14px; }
+.msc-groupHead { display: flex; align-items: center; gap: 12px; }
+.msc-groupTitle { margin: 0; font-size: 12px; line-height: 18px; font-weight: 500; color: var(--dsw-alias-label-secondary); }
 /* 动作按钮：逐值照抄 ui-settings-models 的紧凑 secondary 按钮
    （提供方行的紧凑 secondary 按钮）——box-sizing、28px 高、0 10px、radius-sm、
    12px/18px、0.5px border-l3 描边、透明底、label-primary；hover 用
@@ -1015,18 +1030,40 @@ window.__ModuleLoader__.load({
       const stateWarning = data?.stateWarning
       const skillsIncomplete = data?.skills?.complete === false
 
-      /** 写全局默认；item 省略表示整组。 */
-      const setGlobal = (kind, item, enabled) => {
+      /** 旧宿主兼容：缺 group 时按 origin 兜底；两者都没有则归其他。 */
+      const groupOfSkill = (skill) => {
+        if (typeof skill.group === 'string') return skill.group
+        if (skill.origin === 'user') return 'user'
+        if (skill.origin === 'package' || skill.origin === 'custom') return 'preset'
+        if (skill.origin === 'plugin') return 'plugin'
+        return 'other'
+      }
+
+      /** 按固定顺序分组；空组不渲染，避免出现没有行的标题。 */
+      const skillGroups = SKILL_GROUP_ORDER
+        .map((group) => ({ group, rows: skills.filter((skill) => groupOfSkill(skill) === group) }))
+        .filter((entry) => entry.rows.length > 0)
+
+      /** 写全局默认；item 省略表示整组。group 只在 item 省略时生效：
+       * 指定后由宿主按分类挑选该组技能，客户端不传名字列表。 */
+      const setGlobal = (kind, item, enabled, group) => {
         if (busyKey !== undefined) return
+        const all = item === undefined
+        const busy = all
+          ? (group === undefined ? `all:${kind}` : `group:${kind}:${group}`)
+          : `${kind}:${item}`
+        const payload = all
+          ? { kind, enabled, ...(group === undefined ? {} : { group }) }
+          : { kind, item, enabled }
         void runMutation({
           requestRef,
           setBusyKey,
           setError,
           setNotice,
-          busy: item === undefined ? `all:${kind}` : `${kind}:${item}`,
-          run: () => api(item === undefined ? '/global/all' : '/global/set', {
+          busy,
+          run: () => api(all ? '/global/all' : '/global/set', {
             method: 'POST',
-            payload: item === undefined ? { kind, enabled } : { kind, item, enabled },
+            payload,
           }),
           onSuccess: (payload) => {
             setState({ phase: 'ready', data: payload })
@@ -1204,6 +1241,26 @@ window.__ModuleLoader__.load({
         }, t('action.reveal')))))
       }
 
+      /** 单个来源分组：组头标签 + 组内批量开关（全开时点一下全关，否则全开）。 */
+      const renderSkillGroup = ({ group, rows }) => {
+        const label = t(`group.${group}`)
+        const allOn = rows.every((row) => row.enabled === true)
+        const action = allOn ? t('action.allOff') : t('action.allOn')
+        return React.createElement('div', { key: group, className: 'msc-group' },
+        React.createElement('div', { className: 'msc-groupHead' },
+        React.createElement('h4', { className: 'msc-groupTitle' }, label),
+        React.createElement('span', { className: 'msc-spacer' }),
+        React.createElement('button', {
+          type: 'button',
+          className: 'msc-actionButton',
+          disabled: busyKey !== undefined,
+          title: `${label} — ${action}`,
+          'aria-label': `${label} — ${action}`,
+          onClick: () => { void setGlobal('skills', undefined, !allOn, group) },
+        }, action)),
+        React.createElement('div', { className: 'msc-card' }, rows.map(renderSkillRow)))
+      }
+
       return React.createElement('div', { className: 'msc-page' },
       React.createElement('div', { className: 'msc-pageHead' },
       React.createElement('div', { className: 'msc-pageHeaderText' },
@@ -1240,10 +1297,10 @@ window.__ModuleLoader__.load({
         : mcpServers.map(renderMcpRow))),
       React.createElement('section', { className: 'msc-section' },
       renderSectionHead('section.skills', 'skills'),
-      React.createElement('div', { className: 'msc-card' },
       skills.length === 0
-        ? React.createElement('div', { className: 'msc-emptyCard' }, t('skills.empty'))
-        : skills.map(renderSkillRow)),
+        ? React.createElement('div', { className: 'msc-card' },
+          React.createElement('div', { className: 'msc-emptyCard' }, t('skills.empty')))
+        : skillGroups.map(renderSkillGroup),
       skillsIncomplete && React.createElement('p', {
         className: 'msc-statusText',
         'data-tone': 'warn',

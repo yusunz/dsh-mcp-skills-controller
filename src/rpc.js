@@ -30,6 +30,9 @@ const KINDS = ['mcp', 'skills']
 /** 会话覆盖三态的合法值。 */
 const MODES = ['on', 'off', 'follow']
 
+/** 全局 skills 分组的合法值（项目级不进入全局面板）。 */
+const GROUPS = ['user', 'plugin', 'preset', 'other']
+
 /**
  * 创建并注册 RPC 路由。
  * @param ctx 插件上下文（须注入 webServer）。
@@ -120,6 +123,13 @@ export function registerRpc(ctx, { token, log, handlers }) {
     return value
   }
 
+  const requireGroup = (value) => {
+    if (!GROUPS.includes(value)) {
+      throw new InvalidArgument('invalid-group', "group 必须是 'user'、'plugin'、'preset' 或 'other'")
+    }
+    return value
+  }
+
   return ctx.webServer.register({
     kind: 'prefix',
     path: API_PREFIX,
@@ -189,6 +199,13 @@ export function registerRpc(ctx, { token, log, handlers }) {
           const args = {
             kind: requireKind(body.kind),
             enabled: requireEnabled(body.enabled),
+          }
+          // group 只用于 skills；MCP 没有分组概念，带上就直接拒绝，避免静默忽略。
+          if (body.group !== undefined) {
+            if (args.kind !== 'skills') {
+              throw new InvalidArgument('invalid-group', 'group 仅适用于 skills')
+            }
+            args.group = requireGroup(body.group)
           }
           const { persisted, payload } = await handlers.globalAll(args)
           return sendJson(res, 200, { ok: true, persisted, ...payload })

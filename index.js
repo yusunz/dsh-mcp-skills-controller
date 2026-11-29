@@ -29,7 +29,7 @@ import {
 } from './src/merge.js'
 import { loadStateReport, saveState } from './src/state.js'
 import { createCatalogs } from './src/catalogs.js'
-import { isProjectSource } from './src/skill-catalog.js'
+import { isProjectSource, skillGroupOf, skillOrigin } from './src/skill-origin.js'
 import { createMcpMaskEngine } from './src/masks.js'
 import { createSkillShadowEngine } from './src/shadows.js'
 import * as views from './src/views.js'
@@ -247,13 +247,23 @@ export function apply(ctx, rawConfig = {}) {
       () => setGlobalEnabled(state, kind, item, enabled),
     ),
 
-    /** 全局整组开关；重算语义同 globalSet。项目级技能不在全局目录里。 */
-    globalAll: async ({ kind, enabled }) => {
-      const items = kind === 'mcp'
-        ? catalogs.mcp().map((server) => server.name)
-        : (await catalogs.skillsGlobal()).skills
+    /**
+     * 全局整组开关；重算语义同 globalSet。项目级技能不在全局目录里。
+     * group 省略 = 全部 skills；指定时只作用于该展示分组（user / plugin /
+     * preset / other），由宿主按 source 分类挑选，客户端不传名字列表。
+     */
+    globalAll: async ({ kind, enabled, group }) => {
+      let items
+      if (kind === 'mcp') {
+        items = catalogs.mcp().map((server) => server.name)
+      } else {
+        const catalog = await catalogs.skillsGlobal()
+        items = catalog.skills
           .filter((row) => !isProjectSource(row.source))
+          .filter((row) => group === undefined
+            || skillGroupOf(skillOrigin(row.source).origin) === group)
           .map((row) => row.name)
+      }
       return commitGlobal(() => setGlobalAll(state, kind, enabled, items))
     },
 

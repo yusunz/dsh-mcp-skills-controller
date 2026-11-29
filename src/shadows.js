@@ -22,7 +22,7 @@
 
 import { createFrozenRegistry } from './frozen-registry.js'
 import { catalogKey, cwdOf, presetOf } from './session.js'
-import { isProjectSource } from './skill-catalog.js'
+import { isProjectSource } from './skill-origin.js'
 
 /**
  * 进程级遮蔽登记表的键（热重载代际接手，语义同 masks.js 的 MASKS_KEY）。
