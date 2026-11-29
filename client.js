@@ -618,21 +618,21 @@ window.__ModuleLoader__.load({
 }
 .msc-switch[aria-checked="false"]::after { background: var(--dsw-alias-switch-thumb); }
 .msc-switch[aria-checked="true"]::after { transform: translateX(16px); }
-/* 部分开启：白色轨道 + 左侧空心圈 + 右侧实心点，不显示常规滑块。
-   空心圈与实心点用 label-primary-foreground（深色主题为黑、浅色主题为白），
-   与官方「开」态滑块同色；轨道沿用 brand-primary，保持和开态同一视觉家族。 */
+/* 部分开启：保持开关的滑块结构——轨道同「开」态，滑块居中，内部一道
+   轨道色横杠（减号），表示「既非全开也非全关」。比起空心圈 + 实心点，
+   它仍然读作一个开关，而不是两个圆点。 */
 .msc-switch[aria-checked="mixed"] { background: var(--dsw-alias-brand-primary); }
-.msc-switch[aria-checked="mixed"]::before {
-  content: ""; position: absolute; left: 3px; top: 3px;
-  width: 10px; height: 10px; box-sizing: border-box;
-  border: 2px solid var(--dsw-alias-label-primary-foreground);
-  border-radius: 50%; corner-shape: round;
-  background: transparent;
-}
 .msc-switch[aria-checked="mixed"]::after {
-  position: absolute; left: auto; right: 3px; top: 3px;
-  width: 10px; height: 10px; transform: none;
+  transform: translateX(8px);
   background: var(--dsw-alias-label-primary-foreground);
+}
+.msc-switch[aria-checked="mixed"]::before {
+  content: ""; position: absolute; z-index: 1;
+  left: 50%; top: 50%;
+  width: 6px; height: 2px;
+  transform: translate(-50%, -50%);
+  border-radius: 1px;
+  background: var(--dsw-alias-brand-primary);
 }
 @media (prefers-reduced-motion: reduce) { .msc-switch::after { transition: none; } }
 .msc-emptyCard {
