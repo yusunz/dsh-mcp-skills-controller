@@ -312,8 +312,8 @@ window.__ModuleLoader__.load({
 
     // 会话级按钮与浮层：逐值照抄官方基准 ——
     //   · trigger 对齐 ui-agent-preset 的 seat（28px 高、radius-sm 8px、
-    //     13px/20px、padding 0 8px、gap 4px）+ ghost 交互填充（hover
-    //     interactive-bg-hover、active interactive-bg-active、disabled 0.4）；
+    //     13px/20px、padding 0 8px、gap 4px）+ ghost 交互填充（hover 与
+    //     打开态都用 interactive-bg-hover，无 :active 高亮、disabled 0.4）；
     //     caret 取官方 14px chevron-down-outline、label-caption 色，不随菜单旋转；
     //     状态词「全开/n/m」是普通次级文字，不加徽标底 —— 对齐「2 个子智能体」
     //     的纯文字排布。
@@ -340,9 +340,8 @@ window.__ModuleLoader__.load({
 @media (hover: hover) {
   .msc-trigger:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
 }
-.msc-trigger:active:not(:disabled) { background: var(--dsw-alias-interactive-bg-active); }
 .msc-trigger[data-open="true"] {
-  background: var(--dsw-alias-interactive-bg-active);
+  background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
 }
 .msc-trigger:focus-visible { box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); }
