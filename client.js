@@ -298,8 +298,8 @@ window.__ModuleLoader__.load({
       return React.createElement(SpriteIcon, { name: 'skill-outline', size })
     }
 
-    /** 小箭头：官方 chevron-down-outline，展开时由外层旋转。 */
-    function Caret({ size = 12, className }) {
+    /** 小箭头：官方 chevron-down-outline；14px / caption 色，不随菜单旋转，对齐 agent preset seat。 */
+    function Caret({ size = 14, className }) {
       return React.createElement(SpriteIcon, { name: 'chevron-down-outline', size, className })
     }
 
@@ -311,11 +311,12 @@ window.__ModuleLoader__.load({
     // #endregion
 
     // 会话级按钮与浮层：逐值照抄官方基准 ——
-    //   · trigger 取 primitives Button size sm（28px 高、radius-sm 8px、12px/18px、
-    //     padding 0 10px、gap 4px）+ ghost 交互填充（hover interactive-bg-hover、
-    //     active interactive-bg-active、disabled 0.4），caret 旋转 120ms ease
-    //     （switcherTrigger 的 caret 动画基准）；状态词「全开/n/m」是普通次级
-    //     文字，不加徽标底 —— 对齐「2 个子智能体」的纯文字排布。
+    //   · trigger 对齐 ui-agent-preset 的 seat（28px 高、radius-sm 8px、
+    //     13px/20px、padding 0 8px、gap 4px）+ ghost 交互填充（hover
+    //     interactive-bg-hover、active interactive-bg-active、disabled 0.4）；
+    //     caret 取官方 14px chevron-down-outline、label-caption 色，不随菜单旋转；
+    //     状态词「全开/n/m」是普通次级文字，不加徽标底 —— 对齐「2 个子智能体」
+    //     的纯文字排布。
     //   · 浮层容器取 MenuSurface + SubagentCatalog.menu：radius-lg 16px、
     //     menu-surface-fill 半透明底 + blur(40px) saturate(150%) 毛玻璃、
     //     elevation-prominent 描边阴影（0.5px 发丝描边画在 box-shadow 里）、
@@ -330,10 +331,10 @@ window.__ModuleLoader__.load({
 .msc-wrap { position: relative; display: inline-flex; flex: none; align-self: center; }
 .msc-trigger {
   box-sizing: border-box; display: inline-flex; align-items: center; gap: 4px;
-  min-height: 28px; padding: 0 10px; max-width: 240px;
+  min-height: 28px; padding: 0 8px; max-width: 240px;
   border: none; border-radius: var(--dsw-radius-sm); outline: none;
   background: transparent; color: var(--dsw-alias-label-primary);
-  font-family: var(--dsw-font-family); font-size: 12px; line-height: 18px; font-weight: 500;
+  font-family: var(--dsw-font-family); font-size: 13px; line-height: 20px; font-weight: 500;
   white-space: nowrap; cursor: pointer;
 }
 @media (hover: hover) {
@@ -352,10 +353,8 @@ window.__ModuleLoader__.load({
 .msc-trigger[data-none="true"] .msc-state { color: var(--dsw-alias-label-caption); }
 .msc-caret {
   flex: none; display: inline-flex; align-items: center;
-  color: var(--dsw-alias-label-secondary);
-  transition: transform 120ms ease;
+  color: var(--dsw-alias-label-caption);
 }
-.msc-trigger[data-open="true"] .msc-caret { transform: rotate(180deg); }
 /* 浮层：MenuSurface 材质（毛玻璃 + prominent 阴影）+ subagent 菜单几何。 */
 .msc-menu {
   position: absolute; top: calc(100% + 5px); right: 0; z-index: 100;

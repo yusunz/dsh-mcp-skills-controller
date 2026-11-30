@@ -1,6 +1,6 @@
 {
   "name": "dsh-mcp-skills-controller",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "以「全局持久化默认 + 会话级三态覆盖」统一管理 MCP 服务器与 skills 的注入可见性；零侵入，不改任何配置文件。",
   "type": "module",
   "main": "./index.js",
