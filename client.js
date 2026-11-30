@@ -359,6 +359,7 @@ window.__ModuleLoader__.load({
   position: absolute; top: calc(100% + 5px); right: 0; z-index: 100;
   box-sizing: border-box;
   width: 360px; max-height: min(560px, calc(100dvh - 140px)); overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 6px;
   border-radius: var(--dsw-radius-lg);
   background: var(--dsw-menu-surface-fill, var(--dsw-alias-bg-overlay));
@@ -367,6 +368,8 @@ window.__ModuleLoader__.load({
   font-size: 12px; line-height: 17px;
   color: var(--dsw-alias-label-primary);
 }
+/* hero 在视口底部附近时向上开，max-height 由 measureMenu 实时写入 inline style。 */
+.msc-menu[data-side="top"] { top: auto; bottom: calc(100% + 5px); }
 .msc-head {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   flex-wrap: wrap;
@@ -748,9 +751,35 @@ window.__ModuleLoader__.load({
       const { sessionId, kind, t, glyph, title, renderRow, renderEmpty, foot } = props
 
       const [open, setOpen] = React.useState(false)
+      // 浮层相对触发器的放置：hero 靠近视口底部时向上开，并按可用高度实时限高，
+      // 避免绝对定位的菜单把整页撑出滚动条。
+      const [menu, setMenu] = React.useState({ side: 'bottom', maxHeight: 560 })
       // 正在写入的项：'all' 或 '<kind>:<name>'；只有该行（或全部）置灰，不锁整组。
       const [busyKey, setBusyKey] = React.useState()
       const rootRef = React.useRef(null)
+
+      /**
+       * 按触发器在视口中的位置选上下方向，并把菜单限高到可用空间。
+       * 可用空间不足时，内容在菜单内部滚动，而不是把整个页面撑出滚动条。
+       */
+      const measureMenu = React.useCallback(() => {
+        const root = rootRef.current
+        const trigger = root?.firstElementChild
+        if (!(trigger instanceof Element)) return
+        const rect = trigger.getBoundingClientRect()
+        const viewport = window.innerHeight
+        const gap = 5
+        const margin = 12
+        const below = viewport - rect.bottom - gap - margin
+        const above = rect.top - gap - margin
+        const side = below >= above ? 'bottom' : 'top'
+        const available = Math.max(0, side === 'bottom' ? below : above)
+        // 至少保留一个可用高度；正常情况下选中的一侧有半个视口以上。
+        const maxHeight = Math.max(120, Math.min(560, available))
+        setMenu((current) => (current.side === side && current.maxHeight === maxHeight
+          ? current
+          : { side, maxHeight }))
+      }, [])
 
       // 覆盖按会话 id 保存；槽还没给出会话时没有可写的键。
       const scoped = sessionId !== undefined && sessionId !== null && String(sessionId) !== ''
@@ -795,6 +824,22 @@ window.__ModuleLoader__.load({
       const group = data === undefined ? undefined : data[kind]
       const items = kind === 'mcp' ? group?.servers ?? [] : group?.skills ?? []
       const effectiveCount = items.reduce((sum, item) => sum + (item.effective === true ? 1 : 0), 0)
+
+      // 打开时、清单长度变化时、窗口缩放或任意滚动容器滚动时重新量一次。
+      React.useLayoutEffect(() => {
+        if (open) measureMenu()
+      }, [open, measureMenu, items.length])
+
+      React.useEffect(() => {
+        if (!open) return undefined
+        const update = () => measureMenu()
+        window.addEventListener('resize', update)
+        window.addEventListener('scroll', update, true)
+        return () => {
+          window.removeEventListener('resize', update)
+          window.removeEventListener('scroll', update, true)
+        }
+      }, [open, measureMenu])
 
       // 徽标只放短状态：全开 / 全关 / n/m；无条目或会话未知用 '—'，
       // 读取中用 '…'。完整说明留在浮层里，长句会把 220px 触发器撑破。
@@ -876,6 +921,8 @@ window.__ModuleLoader__.load({
         className: 'msc-menu',
         role: 'dialog',
         'aria-label': title,
+        'data-side': menu.side,
+        style: { maxHeight: `${menu.maxHeight}px` },
       },
       React.createElement('div', { className: 'msc-head' },
       React.createElement('span', null, scoped ? t('scope.session') : t('scope.default')),
