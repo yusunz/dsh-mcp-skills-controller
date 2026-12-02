@@ -44,6 +44,7 @@ import { globalServerOn, globalToolOn, resolveServer, resolveTool } from './src/
 import { createSkillShadowEngine } from './src/shadows.js'
 import * as views from './src/views.js'
 import { openDirectory } from './src/reveal.js'
+import { collectOrphans, pruneSessions } from './src/session-gc.js'
 import { InvalidArgument, injectTokenMeta, registerRpc } from './src/rpc.js'
 import { handleAgentCreated } from './src/agent-hooks.js'
 
@@ -106,6 +107,37 @@ export function apply(ctx, rawConfig = {}) {
   /** 在线 agent 查找；会话未运行时返回 undefined，掩码/遮蔽在下次创建时装配。 */
   const findAgent = (sessionId) => (ctx.get('agents')?.list?.() ?? [])
     .find((agent) => String(agent.id) === sessionId)
+
+  /**
+   * 汇总「仍然存在」的会话 id：在线会话、持久化存储、工作区归档集合。
+   * 任何只读来源不可用都抛错——存储故障不能被当成会话消失，否则清理会误删。
+   */
+  const knownSessionIds = async () => {
+    const ids = new Set()
+    for (const session of ctx.get('sessions')?.list?.() ?? []) {
+      const id = session?.header?.id ?? session?.id
+      if (typeof id === 'string' && id.length > 0) ids.add(id)
+    }
+    const persistence = ctx.get('sessionPersistence')
+    if (persistence === undefined || typeof persistence.list !== 'function') {
+      throw new Error('sessionPersistence 不可用，无法确认会话是否存在')
+    }
+    for (const snapshot of await persistence.list()) {
+      const id = snapshot?.header?.id
+      if (typeof id === 'string' && id.length > 0) ids.add(id)
+    }
+    const registry = ctx.get('workspaceRegistry')
+    if (registry !== undefined) {
+      const archived = registry.archivedSessionIds
+      if (!Array.isArray(archived)) {
+        throw new Error('workspaceRegistry.archivedSessionIds 不可用，无法确认归档会话')
+      }
+      for (const id of archived) {
+        if (typeof id === 'string' && id.length > 0) ids.add(id)
+      }
+    }
+    return ids
+  }
 
   /** 会话级技能目录：只读全局层 + 本会话 preset 层，项目 skill 随 cwd 发现。 */
   const readSessionSkills = (sessionId) => catalogs.skillsFor(findAgent(sessionId))
@@ -564,6 +596,29 @@ export function apply(ctx, rawConfig = {}) {
         servers: catalog.map((server) => ({ name: server.name, tools: server.tools.length })),
         ...masks.debugFor(agent, session, catalog),
       }
+    },
+
+    /**
+     * 只读预览：列出状态里已经不存在于任何会话来源的会话覆盖。
+     * 只返回摘要，不返回会话内容；确认后走 cleanOrphanSessions。
+     */
+    orphanSessions: async () => {
+      const known = await knownSessionIds()
+      return { orphans: collectOrphans(state, known) }
+    },
+
+    /**
+     * 清理孤立会话覆盖：重新确认存在性后删除两层会话行并落盘。
+     * 删除的都不是在线/归档/存档中的会话；返回删除清单与最新全局快照。
+     */
+    cleanOrphanSessions: async () => {
+      const known = await knownSessionIds()
+      const orphans = collectOrphans(state, known)
+      const removed = orphans.length === 0
+        ? []
+        : pruneSessions(state, orphans.map((row) => row.session))
+      const persisted = removed.length === 0 ? true : persist()
+      return { removed, persisted, payload: await globalSnapshot() }
     },
 
     /**

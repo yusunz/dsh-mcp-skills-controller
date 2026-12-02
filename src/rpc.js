@@ -257,6 +257,16 @@ export function registerRpc(ctx, { token, log, handlers }) {
           return sendJson(res, 200, { ok: true, ...payload })
         }
 
+        // 孤立会话覆盖：先只读预览，确认后再清理；清理路径会重新校验会话存在性。
+        if (route === '/maintenance/orphans' && req.method === 'GET') {
+          const payload = await handlers.orphanSessions()
+          return sendJson(res, 200, { ok: true, ...payload })
+        }
+        if (route === '/maintenance/orphans/clean' && req.method === 'POST') {
+          const { removed, persisted, payload } = await handlers.cleanOrphanSessions()
+          return sendJson(res, 200, { ok: true, removed, persisted, ...payload })
+        }
+
         // 「查看所在目录」：只传技能名，路径由宿主从技能目录解析；不接受客户端路径。
         if (route === '/skills/reveal' && req.method === 'POST') {
           const body = await readBody(req)

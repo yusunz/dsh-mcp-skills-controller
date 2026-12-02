@@ -65,6 +65,12 @@ window.__ModuleLoader__.load({
       'section.mcp': 'MCP 服务器',
       'section.skills': 'Skills',
       'action.refresh': '刷新',
+      'action.orphans': '清理孤立覆盖',
+      'action.orphansClean': '确认清理',
+      'action.cancel': '取消',
+      'orphans.confirm': '将清理孤立会话覆盖：',
+      'orphans.none': '没有孤立会话覆盖',
+      'orphans.cleaned': '已清理孤立会话覆盖',
       'action.expand': '展开详情',
       'action.collapse': '收起详情',
       'action.reveal': '所在目录',
@@ -115,6 +121,12 @@ window.__ModuleLoader__.load({
       'section.mcp': 'MCP servers',
       'section.skills': 'Skills',
       'action.refresh': 'Refresh',
+      'action.orphans': 'Clean orphan overrides',
+      'action.orphansClean': 'Clean',
+      'action.cancel': 'Cancel',
+      'orphans.confirm': 'Overrides to remove:',
+      'orphans.none': 'No orphaned session overrides',
+      'orphans.cleaned': 'Orphaned overrides removed',
       'action.expand': 'Show details',
       'action.collapse': 'Hide details',
       'action.reveal': 'Folder',
@@ -518,6 +530,12 @@ window.__ModuleLoader__.load({
 .msc-page { box-sizing: border-box; display: flex; flex-direction: column; gap: 24px; max-width: 720px; color: var(--dsw-alias-label-primary); }
 .msc-pageHead { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .msc-pageHeaderText { display: flex; flex-direction: column; gap: 4px; }
+.msc-pageActions { display: flex; flex: none; align-items: center; gap: 8px; }
+.msc-orphanBar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  margin-top: 8px; font-size: 13px; line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
+}
 .msc-pageTitle { margin: 0; font-size: 16px; line-height: 24px; font-weight: 500; color: var(--dsw-alias-label-primary); }
 .msc-intro { margin: 0; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-tertiary); }
 .msc-section { display: flex; flex-direction: column; }
@@ -1232,6 +1250,9 @@ window.__ModuleLoader__.load({
       const [expanded, setExpanded] = React.useState(() => new Set())
       // 正在打开目录的技能名；只禁用对应按钮，不阻塞开关。
       const [revealing, setRevealing] = React.useState()
+      // 孤立会话覆盖：undefined 表示没有待确认清单；数组为只读预览结果。
+      const [orphans, setOrphans] = React.useState()
+      const [orphanBusy, setOrphanBusy] = React.useState(false)
 
       // 全局默认快照：挂载与每次手动刷新都读。
       const snapshot = useSnapshot(
@@ -1311,9 +1332,51 @@ window.__ModuleLoader__.load({
         })
       }
 
+      /** 只读预览孤立会话覆盖；有结果时进入确认条，不直接删除。 */
+      const checkOrphans = async () => {
+        if (orphanBusy) return
+        setOrphanBusy(true)
+        setError(undefined)
+        setNotice(undefined)
+        try {
+          const payload = await api('/maintenance/orphans', {})
+          const rows = Array.isArray(payload.orphans) ? payload.orphans : []
+          if (rows.length === 0) {
+            setOrphans(undefined)
+            setNotice(t('orphans.none'))
+          } else {
+            setOrphans(rows)
+          }
+        } catch (reason) {
+          setError(reason instanceof Error ? reason.message : String(reason))
+        } finally {
+          setOrphanBusy(false)
+        }
+      }
+
+      /** 确认后清理；宿主重新校验会话存在性，返回最新全局快照。 */
+      const cleanOrphans = async () => {
+        if (orphanBusy || orphans === undefined) return
+        setOrphanBusy(true)
+        setError(undefined)
+        setNotice(undefined)
+        try {
+          const payload = await api('/maintenance/orphans/clean', { method: 'POST' })
+          setState({ phase: 'ready', data: payload })
+          setOrphans(undefined)
+          const count = Array.isArray(payload.removed) ? payload.removed.length : 0
+          setNotice(payload.persisted === false
+            ? t('state.unsaved')
+            : `${t('orphans.cleaned')} ${count}`)
+        } catch (reason) {
+          setError(reason instanceof Error ? reason.message : String(reason))
+        } finally {
+          setOrphanBusy(false)
+        }
+      }
+
       /** 展开 / 收起某一行；刷新数据不会重置展开状态。 */
-      const toggleExpanded = (kind, name) => {
-        setExpanded((current) => {
+      const toggleExpanded = (kind, name) => {        setExpanded((current) => {
           const next = new Set(current)
           const key = `${kind}:${name}`
           if (next.has(key)) next.delete(key)
@@ -1515,12 +1578,35 @@ window.__ModuleLoader__.load({
       React.createElement('div', { className: 'msc-pageHeaderText' },
       React.createElement('h2', { className: 'msc-pageTitle' }, t('settings.title')),
       React.createElement('p', { className: 'msc-intro' }, t('settings.note'))),
+      React.createElement('div', { className: 'msc-pageActions' },
+      React.createElement('button', {
+        type: 'button',
+        className: 'msc-actionButton',
+        disabled: orphanBusy,
+        onClick: () => { void checkOrphans() },
+      }, t('action.orphans')),
       React.createElement('button', {
         type: 'button',
         className: 'msc-actionButton',
         disabled: busyKey !== undefined,
         onClick: retry,
-      }, t('action.refresh'))),
+      }, t('action.refresh')))),
+
+      orphans !== undefined && React.createElement('div', { className: 'msc-orphanBar', role: 'status' },
+      React.createElement('span', null, t('orphans.confirm'), ' ',
+        React.createElement('strong', null, orphans.length)),
+      React.createElement('button', {
+        type: 'button',
+        className: 'msc-actionButton',
+        disabled: orphanBusy,
+        onClick: () => { void cleanOrphans() },
+      }, t('action.orphansClean')),
+      React.createElement('button', {
+        type: 'button',
+        className: 'msc-actionButton',
+        disabled: orphanBusy,
+        onClick: () => setOrphans(undefined),
+      }, t('action.cancel'))),
 
       state.phase === 'loading' && React.createElement('p', { className: 'msc-statusText', role: 'status' }, t('state.loading')),
       state.phase === 'failed' && React.createElement('div', { className: 'msc-pageHead' },
