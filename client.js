@@ -370,6 +370,13 @@ window.__ModuleLoader__.load({
   font-size: 12px; line-height: 17px;
   color: var(--dsw-alias-label-primary);
 }
+/* 浮层内部滚动但不显示滚动条：360px 的窄面板里滚动条会挤压内容，也破坏
+   毛玻璃边缘；滚轮 / 触控板 / 键盘（PageUp/PageDown）仍可正常滚动。 */
+.msc-menu {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.msc-menu::-webkit-scrollbar { width: 0; height: 0; display: none; }
 /* hero 在视口底部附近时向上开，max-height 由 measureMenu 实时写入 inline style。 */
 .msc-menu[data-side="top"] { top: auto; bottom: calc(100% + 5px); }
 .msc-head {
