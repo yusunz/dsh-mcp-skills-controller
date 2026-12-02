@@ -10,8 +10,8 @@
  * @module views
  */
 
-import { globalToolMode, globalToolOn } from './mcp-effective.js'
-import { sessionMode } from './merge.js'
+import { globalServerOn, globalToolMode, globalToolOn } from './mcp-effective.js'
+import { mcpToolSessionMode, sessionMode } from './merge.js'
 import { skillGroupOf, skillOrigin } from './skill-origin.js'
 import { isPackedPath } from './skill-path.js'
 
@@ -22,6 +22,11 @@ import { isPackedPath } from './skill-path.js'
 function toolRowsOf(server) {
   if (Array.isArray(server.toolDetails)) return server.toolDetails
   return (server.tools ?? []).map((name) => ({ name, rawName: name, description: '' }))
+}
+
+/** 全局技能是否开启（缺省开）。 */
+function skillGlobalOn(state, name) {
+  return state?.skills?.defaults?.[name]?.enabled !== false
 }
 
 /** 工具行聚合：总数与生效数，供组头三态开关与行内统计。 */
@@ -51,8 +56,8 @@ export function sessionMcpView({ sessionId, catalog, decisions, state }) {
           name: tool.name,
           rawName: tool.rawName,
           description: tool.description,
-          global: globalToolOn(state, server.name, tool.name),
-          mode: sessionMode(state, 'mcpTools', sessionId, tool.name),
+          global: globalToolOn(state, server.name, tool.rawName),
+          mode: mcpToolSessionMode(state, sessionId, server.name, tool.rawName),
           effective: decisions.get(tool.name) === true,
         }))
         return {
@@ -61,7 +66,7 @@ export function sessionMcpView({ sessionId, catalog, decisions, state }) {
           target: server.target,
           tools: server.tools.length,
           connected: server.connected,
-          global: state.mcp.global[server.name] !== false,
+          global: globalServerOn(state, server.name),
           mode: sessionMode(state, 'mcp', sessionId, server.name),
           effective: decisions.get(server.name) === true,
           toolStats: toolStatsOf(toolRows, 'effective'),
@@ -86,7 +91,7 @@ export function sessionSkillsView({ sessionId, catalog, decisions, state }) {
       ...facts,
       // 兼容字段：现有 merge/shadows 与客户端按 project 布尔判定项目级。
       project: facts.scope === 'project',
-      global: state.skills.global[row.name] !== false,
+      global: skillGlobalOn(state, row.name),
       mode: sessionMode(state, 'skills', sessionId, row.name),
       effective: decisions.get(row.name) === true,
     }
@@ -106,8 +111,8 @@ export function globalMcpView({ catalog, state }) {
           name: tool.name,
           rawName: tool.rawName,
           description: tool.description,
-          enabled: globalToolOn(state, server.name, tool.name),
-          mode: globalToolMode(state, tool.name),
+          enabled: globalToolOn(state, server.name, tool.rawName),
+          mode: globalToolMode(state, server.name, tool.rawName),
         }))
         return {
           name: server.name,
@@ -116,7 +121,7 @@ export function globalMcpView({ catalog, state }) {
           tools: server.tools.length,
           toolNames: server.toolNames,
           connected: server.connected,
-          enabled: state.mcp.global[server.name] !== false,
+          enabled: globalServerOn(state, server.name),
           toolStats: toolStatsOf(toolRows, 'enabled'),
           toolRows,
         }
@@ -142,7 +147,7 @@ export function globalSkillsView({ catalog, state }) {
           // asar 内的路径在系统文件管理器里不可进入；客户端据此隐藏「所在目录」。
           packed: isPackedPath(row.path),
           ...skillFacts(row.source),
-          enabled: state.skills.global[row.name] !== false,
+          enabled: skillGlobalOn(state, row.name),
         })),
       complete,
     },

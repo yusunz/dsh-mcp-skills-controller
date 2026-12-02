@@ -24,11 +24,16 @@ import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { dirname } from 'node:path'
 import {
-  setSessionAll,
-  setSessionMode,
+  clearAllMcpToolsGlobal,
+  clearAllMcpToolsSession,
+  clearMcpToolsGlobal,
+  clearMcpToolsSession,
   setGlobalAll,
   setGlobalEnabled,
-  setGlobalMode,
+  setMcpToolGlobal,
+  setMcpToolSession,
+  setSessionAll,
+  setSessionMode,
 } from './src/merge.js'
 import { loadStateReport, saveState } from './src/state.js'
 import { createCatalogs } from './src/catalogs.js'
@@ -106,15 +111,34 @@ export function apply(ctx, rawConfig = {}) {
 
   /**
    * 在 MCP 目录里按公开全名（`mcp__<server>__<tool>`）找工具归属。
-   * 归属由宿主判定，客户端只传名字——RPC 不能凭客户端声明决定写到哪一层。
+   * 状态里工具键是裸名，所以同时返回 rawName；归属由宿主判定，客户端只传名字。
    */
   const findMcpTool = (catalog, name) => {
     for (const server of catalog) {
+      const detail = Array.isArray(server.toolDetails)
+        ? server.toolDetails.find((tool) => tool.name === name)
+        : undefined
+      if (detail !== undefined) return { server: server.name, raw: detail.rawName }
       if (Array.isArray(server.tools) && server.tools.includes(name)) {
-        return { server: server.name, name }
+        const prefix = `mcp__${server.name}__`
+        return { server: server.name, raw: name.startsWith(prefix) ? name.slice(prefix.length) : name }
       }
     }
     return undefined
+  }
+
+  /** 目录里的工具 → { fullName, rawName }，供批量写工具层使用。 */
+  const mcpToolTargets = (server) => {
+    if (Array.isArray(server.toolDetails)) {
+      return server.toolDetails.map((tool) => ({ fullName: tool.name, rawName: tool.rawName }))
+    }
+    return (server.tools ?? []).map((fullName) => {
+      const prefix = `mcp__${server.name}__`
+      return {
+        fullName,
+        rawName: fullName.startsWith(prefix) ? fullName.slice(prefix.length) : fullName,
+      }
+    })
   }
 
   /** MCP 会话快照：目录 + 生效值 + 三态模式。 */
@@ -218,30 +242,32 @@ export function apply(ctx, rawConfig = {}) {
     sessionSet: async ({ session, kind, item, mode }) => {
       if (kind === 'mcp') {
         const catalog = catalogs.mcp()
-        if (findMcpTool(catalog, item) !== undefined) {
-          // 工具层走 mcpTools：覆盖式语义下它压过服务器开关。
+        const tool = findMcpTool(catalog, item)
+        if (tool !== undefined) {
+          // 工具层：状态里按「服务器 → 裸工具名」存，覆盖式语义下压过服务器开关。
           return commitSession({
             kind,
             session,
             changes: new Map([[item, mode]]),
-            mutate: () => setSessionMode(state, 'mcpTools', session, item, mode),
+            mutate: () => setMcpToolSession(state, session, tool.server, tool.raw, mode),
           })
         }
         const server = catalog.find((entry) => entry.name === item)
         if (server === undefined) {
           throw new InvalidArgument('invalid-item', `未知的 MCP 服务器或工具：${item}`)
         }
+        const targets = mcpToolTargets(server)
         // 服务器开关是整组总开关：同时清掉该服务器的工具级例外，点开就是全开。
         return commitSession({
           kind,
           session,
           changes: new Map([
             [item, mode],
-            ...server.tools.map((name) => [name, 'follow']),
+            ...targets.map((target) => [target.fullName, 'follow']),
           ]),
           mutate: () => {
             setSessionMode(state, 'mcp', session, item, mode)
-            for (const name of server.tools) setSessionMode(state, 'mcpTools', session, name, 'follow')
+            clearMcpToolsSession(state, session, item)
           },
         })
       }
@@ -277,24 +303,20 @@ export function apply(ctx, rawConfig = {}) {
           if (target === undefined) {
             throw new InvalidArgument('invalid-server', `未知的 MCP 服务器：${server}`)
           }
-          items = target.tools
+          const targets = mcpToolTargets(target)
           return commitSession({
             kind,
             session,
-            changes: new Map(items.map((name) => [name, mode])),
+            changes: new Map(targets.map((tool) => [tool.fullName, mode])),
             mutate: () => {
-              if (mode === 'follow') {
-                // 逐项恢复跟随：setSessionAll 的 follow 会删整个 kind 行，
-                // 不能用来做「单个服务器的工具组」恢复。
-                for (const name of items) setSessionMode(state, 'mcpTools', session, name, 'follow')
-              } else {
-                setSessionAll(state, 'mcpTools', session, mode, items)
+              for (const tool of targets) {
+                setMcpToolSession(state, session, target.name, tool.rawName, mode)
               }
             },
           })
         }
         items = catalog.map((entry) => entry.name)
-        const toolNames = catalog.flatMap((entry) => entry.tools)
+        const toolNames = catalog.flatMap((entry) => mcpToolTargets(entry).map((tool) => tool.fullName))
         // 服务器全集批量也是整组重置：清掉全部工具级例外，冻结表里的工具项一起跟随。
         return commitSession({
           kind,
@@ -305,7 +327,7 @@ export function apply(ctx, rawConfig = {}) {
           ]),
           mutate: () => {
             setSessionAll(state, 'mcp', session, mode, items)
-            setSessionAll(state, 'mcpTools', session, 'follow', [])
+            clearAllMcpToolsSession(state, session)
           },
         })
       } else {
@@ -335,9 +357,10 @@ export function apply(ctx, rawConfig = {}) {
     globalSet: async ({ kind, item, enabled, mode }) => {
       if (kind === 'mcp') {
         const catalog = catalogs.mcp()
-        if (findMcpTool(catalog, item) !== undefined) {
+        const tool = findMcpTool(catalog, item)
+        if (tool !== undefined) {
           const nextMode = mode ?? (enabled === true ? 'on' : 'off')
-          return commitGlobal(() => setGlobalMode(state, 'mcpTools', item, nextMode))
+          return commitGlobal(() => setMcpToolGlobal(state, tool.server, tool.raw, nextMode))
         }
         const server = catalog.find((entry) => entry.name === item)
         if (server === undefined) {
@@ -346,7 +369,7 @@ export function apply(ctx, rawConfig = {}) {
         // 服务器开关是整组总开关：同时清掉该服务器的工具级例外，点开就是全开。
         return commitGlobal(() => {
           setGlobalEnabled(state, 'mcp', item, enabled)
-          for (const name of server.tools) setGlobalMode(state, 'mcpTools', name, 'follow')
+          clearMcpToolsGlobal(state, item)
         })
       }
       return commitGlobal(() => setGlobalEnabled(state, kind, item, enabled))
@@ -367,21 +390,20 @@ export function apply(ctx, rawConfig = {}) {
           if (target === undefined) {
             throw new InvalidArgument('invalid-server', `未知的 MCP 服务器：${server}`)
           }
-          if (mode === 'follow') {
-            // 工具组恢复跟随：逐项删除全局工具记录，回到「跟随服务器」。
-            return commitGlobal(() => {
-              for (const name of target.tools) setGlobalMode(state, 'mcpTools', name, 'follow')
-            })
-          }
+          const targets = mcpToolTargets(target)
+          const nextMode = mode ?? (enabled === true ? 'on' : 'off')
           // 工具组「全部开」写成显式 true：覆盖式语义下它要能突破服务器关。
-          const nextEnabled = mode === undefined ? enabled : mode === 'on'
-          return commitGlobal(() => setGlobalAll(state, 'mcpTools', nextEnabled, target.tools))
+          return commitGlobal(() => {
+            for (const tool of targets) {
+              setMcpToolGlobal(state, target.name, tool.rawName, nextMode)
+            }
+          })
         }
         items = catalog.map((entry) => entry.name)
         // 服务器全集批量同样清掉工具例外，避免「全部关」后仍有工具可见。
         return commitGlobal(() => {
           setGlobalAll(state, 'mcp', enabled, items)
-          for (const name of Object.keys(state.mcpTools.global)) delete state.mcpTools.global[name]
+          clearAllMcpToolsGlobal(state)
         })
       } else {
         const catalog = await catalogs.skillsGlobal()

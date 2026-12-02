@@ -24,7 +24,7 @@
 
 import { createFrozenRegistry } from './frozen-registry.js'
 import { resolveServer, resolveTool } from './mcp-effective.js'
-import { SHARED_RESOURCE_TOOLS } from './mcp-catalog.js'
+import { PUBLIC_PREFIX, SHARED_RESOURCE_TOOLS } from './mcp-catalog.js'
 
 /**
  * 进程级掩码登记表的键。热重载会重新求值本模块，模块级 Map 随之丢掉，而
@@ -70,7 +70,10 @@ export function createMcpMaskEngine({ ctx, log, state, serverCatalog, sharedReso
         name: server.name,
         now: (sessionId) => resolveServer(state, sessionId, server.name),
       })
+      const prefix = `${PUBLIC_PREFIX}${server.name}__`
       for (const tool of server.tools) {
+        // 状态里工具键是裸名，目录里是公开全名；这里剥掉前缀再查决策。
+        const raw = tool.startsWith(prefix) ? tool.slice(prefix.length) : tool
         rows.push({
           kind: 'tool',
           name: tool,
@@ -78,7 +81,8 @@ export function createMcpMaskEngine({ ctx, log, state, serverCatalog, sharedReso
           now: (sessionId, decisions) => resolveTool(
             state,
             sessionId,
-            tool,
+            server.name,
+            raw,
             decisions.get(server.name) === true,
           ),
           affectedBy: (changes) => changes?.has?.(server.name) === true,
