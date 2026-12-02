@@ -58,7 +58,6 @@ window.__ModuleLoader__.load({
       'mcp.connected': '已连接',
       'mcp.tools': '个工具',
       'mcp.toolGroup': '工具',
-      'action.followGroup': '恢复跟随',
       'skills.empty': '没有可见的 skills',
       'skills.incomplete': '清单可能不完整',
       'settings.title': 'MCP & Skills 全局默认',
@@ -109,7 +108,6 @@ window.__ModuleLoader__.load({
       'mcp.connected': 'Connected',
       'mcp.tools': 'tools',
       'mcp.toolGroup': 'Tools',
-      'action.followGroup': 'Follow defaults',
       'skills.empty': 'No skills are visible',
       'skills.incomplete': 'The skill list may be incomplete',
       'settings.title': 'MCP & Skills defaults',
@@ -754,28 +752,25 @@ window.__ModuleLoader__.load({
       }))
     }
 
-    /** 工具组头：小标题 + 恢复跟随 + 三态批量开关。
-     *  onAll(enabled) 与 onFollow() 由调用方映射到对应端点，这里不认识 RPC。 */
-    function ToolGroupHead({ tools, valueKey, busy, onAll, onFollow, t }) {
-      const label = t('mcp.toolGroup')
-      const state = bulkState(tools.map((tool) => tool[valueKey] === true))
-      const action = state === true ? t('action.allOff') : t('action.allOn')
+    /** 工具组头：只显示「工具 on/total」。整组开关由服务器开关承担（点击会清掉
+     *  该服务器的工具级例外），这里不再放第二个「全开」开关，避免语义重叠。 */
+    function ToolGroupSummary({ tools, valueKey, t }) {
+      const on = tools.filter((tool) => tool[valueKey] === true).length
       return React.createElement('div', { className: 'msc-toolHead' },
-      React.createElement('span', { className: 'msc-toolHeadTitle' }, label),
-      React.createElement('span', { className: 'msc-spacer' }),
-      React.createElement('button', {
-        type: 'button',
-        className: 'msc-link',
-        disabled: busy === true,
-        onClick: () => { onFollow() },
-      }, t('action.followGroup')),
-      React.createElement(SwitchButton, {
-        checked: state,
-        label,
-        title: `${label} — ${action}`,
-        disabled: busy === true,
-        onClick: () => { onAll(state !== true) },
-      }))
+      React.createElement('span', { className: 'msc-toolHeadTitle' },
+      `${t('mcp.toolGroup')} ${on}/${tools.length}`))
+    }
+
+    /**
+     * 服务器行的显示状态：以工具聚合为准。没有工具时退回服务器层；
+     * 全开 true / 全关 false / 部分开启 'mixed'（= 存在工具级例外）。
+     */
+    function serverStateOf(row, valueKey) {
+      const stats = row?.toolStats
+      if (stats === undefined || stats.total === 0) return row?.[valueKey] === true
+      if (stats.on === stats.total) return true
+      if (stats.on === 0) return false
+      return 'mixed'
     }
 
     /** skills 行共用的悬停摘要：来源、provider 与调用面只进 title，不占版面。 */
@@ -977,27 +972,6 @@ window.__ModuleLoader__.load({
         })
       }
 
-      /** 会话内某个服务器的工具组批量（/session/all + server，宿主按目录挑名字）。 */
-      const setAllTools = (server, mode) => {
-        if (!scoped || busyKey !== undefined) return
-        void runMutation({
-          requestRef,
-          setBusyKey,
-          setError,
-          setNotice,
-          busy: 'all',
-          run: () => api('/session/all', {
-            method: 'POST',
-            payload: { session: sessionKey, kind: 'mcp', mode, server },
-          }),
-          validate: (payload) => payload.session === undefined || String(payload.session) === sessionKey,
-          onSuccess: (payload) => {
-            setState({ phase: 'ready', data: payload })
-            if (payload.persisted === false) setNotice(t('state.unsaved'))
-          },
-        })
-      }
-
       /** 展开 / 收起某个服务器的工具组（纯 UI 状态）。 */
       const toggleTools = (name) => {
         setToolsOpen((current) => {
@@ -1074,10 +1048,9 @@ window.__ModuleLoader__.load({
         busyKey,
         setMode,
         t,
-        // 只有 MCP 行用到：展开工具组的纯 UI 状态与切换回调、按服务器的工具组批量。
+        // 只有 MCP 行用到：展开工具组的纯 UI 状态与切换回调。
         toolsOpen: toolsOpen.has(item.name),
         onToggleTools: () => { toggleTools(item.name) },
-        setAllTools,
       })),
 
       error !== undefined && React.createElement('div', { className: 'msc-err', role: 'alert' }, error),
@@ -1086,15 +1059,16 @@ window.__ModuleLoader__.load({
       foot?.(group)))
     }
 
-    /** MCP 会话行：CatalogTree 行基准 —— 连接点 + 标题/副行 + 展开三角 + 三态控件；
-     *  展开后列出该服务器的工具行（工具级覆盖，覆盖式压过服务器开关）。 */
-    function renderMcpRow({ item, busy, busyKey, setMode, t, toolsOpen, onToggleTools, setAllTools }) {
+    /** MCP 会话行：CatalogTree 行基准 —— 连接点 + 标题/副行 + 展开三角 + 三态控件。
+     *  服务器控件以工具聚合为准：全开 / 全关 / 部分（有工具级例外）。 */
+    function renderMcpRow({ item, busy, busyKey, setMode, t, toolsOpen, onToggleTools }) {
       // 副标题只放能一眼比较的短信息；完整 target 塞进 title（长命令被截断反而难辨认）。
       const toolsPart = typeof item.tools === 'number' ? `${item.tools} ${t('mcp.tools')}` : ''
       const meta = [toolsPart, item.transport]
         .filter((part) => part !== undefined && part !== null && part !== '')
         .join(' · ')
       const toolRows = Array.isArray(item.toolRows) ? item.toolRows : []
+      const serverState = serverStateOf(item, 'effective')
       return React.createElement('div', { key: item.name, className: 'msc-itemWrap' },
       React.createElement('div', {
         className: 'msc-item',
@@ -1131,9 +1105,9 @@ window.__ModuleLoader__.load({
       React.createElement('div', { className: 'msc-itemActions' },
       React.createElement(ExpandIndicator, { open: toolsOpen, t }),
       React.createElement(ModeControl, {
-        // 控件显示「当前实际生效值」：无覆盖时即全局状态；有覆盖时是显式值，
-        // 此时出现 ↺ 单项恢复跟随。
-        checked: item.effective === true,
+        // 服务器控件显示工具聚合值：部分开启 = 有工具级例外；点击即整组重置
+        // （宿主会清掉该服务器的工具例外），所以这里不另设工具组开关。
+        checked: serverState,
         name: item.name,
         busy,
         followable: item.mode !== 'follow',
@@ -1145,12 +1119,9 @@ window.__ModuleLoader__.load({
       toolRows.length === 0
         ? React.createElement('div', { className: 'msc-foot' }, t('mcp.noTools'))
         : React.createElement('div', { className: 'msc-toolRows' },
-          React.createElement(ToolGroupHead, {
+          React.createElement(ToolGroupSummary, {
             tools: toolRows,
             valueKey: 'effective',
-            busy: busyKey === 'all',
-            onAll: (enabled) => { setAllTools(item.name, enabled ? 'on' : 'off') },
-            onFollow: () => { setAllTools(item.name, 'follow') },
             t,
           }),
           toolRows.map((tool) => React.createElement(ToolRow, {
@@ -1322,29 +1293,6 @@ window.__ModuleLoader__.load({
         })
       }
 
-      /** 写某个服务器工具组的全局批量（/global/all + server）。 */
-      const setGlobalToolGroup = (server, command) => {
-        if (busyKey !== undefined) return
-        const payload = command.mode === undefined
-          ? { kind: 'mcp', server: server.name, enabled: command.enabled }
-          : { kind: 'mcp', server: server.name, mode: command.mode }
-        void runMutation({
-          requestRef,
-          setBusyKey,
-          setError,
-          setNotice,
-          busy: `toolGroup:${server.name}`,
-          run: () => api('/global/all', {
-            method: 'POST',
-            payload,
-          }),
-          onSuccess: (payload) => {
-            setState({ phase: 'ready', data: payload })
-            if (payload.persisted === false) setNotice(t('state.unsaved'))
-          },
-        })
-      }
-
       /** 展开 / 收起某一行；刷新数据不会重置展开状态。 */
       const toggleExpanded = (kind, name) => {
         setExpanded((current) => {
@@ -1404,7 +1352,8 @@ window.__ModuleLoader__.load({
         }))
       }
 
-      /** 全局 MCP 行：主行（题 + 说明 + 展开/开关）+ 展开后的工具组。 */
+      /** 全局 MCP 行：主行（题 + 说明 + 展开/开关）+ 展开后的工具行。
+       *  服务器开关以工具聚合为准，点击整组重置（宿主清掉工具例外）。 */
       const renderMcpRow = (server) => {
         const open = isExpanded('mcp', server.name)
         const toolsPart = typeof server.tools === 'number' ? `${server.tools} ${t('mcp.tools')}` : ''
@@ -1412,6 +1361,7 @@ window.__ModuleLoader__.load({
           .filter((part) => part !== undefined && part !== null && part !== '')
           .join(' · ')
         const toolRows = Array.isArray(server.toolRows) ? server.toolRows : []
+        const serverState = serverStateOf(server, 'enabled')
         return React.createElement('div', {
           key: server.name,
           className: 'msc-row',
@@ -1439,32 +1389,30 @@ window.__ModuleLoader__.load({
         React.createElement('div', { className: 'msc-rowActions' },
         React.createElement(ExpandIndicator, { open, t }),
         React.createElement(SwitchButton, {
-          checked: server.enabled === true,
+          checked: serverState,
           label: server.name,
           disabled: busyKey !== undefined,
           onClick: (event) => {
             // 开关是行内独立动作：阻止冒泡，避免点开关时同时展开/收起详情。
             event.stopPropagation()
-            void setGlobal('mcp', server.name, server.enabled !== true)
+            // 部分开启（有工具例外）视作「未全开」，点一下整组打开。
+            void setGlobal('mcp', server.name, serverState !== true)
           },
         }))),
         open && React.createElement('div', { className: 'msc-rowDetail' },
         toolRows.length === 0
           ? React.createElement('div', { className: 'msc-detailEmpty' }, t('mcp.noTools'))
           : React.createElement('div', { className: 'msc-toolRows' },
-            React.createElement(ToolGroupHead, {
+            React.createElement(ToolGroupSummary, {
               tools: toolRows,
               valueKey: 'enabled',
-              busy: busyKey === `toolGroup:${server.name}`,
-              onAll: (enabled) => { setGlobalToolGroup(server, { enabled }) },
-              onFollow: () => { setGlobalToolGroup(server, { mode: 'follow' }) },
               t,
             }),
             toolRows.map((tool) => React.createElement(ToolRow, {
               key: tool.name,
               tool,
               valueKey: 'enabled',
-              busy: busyKey === `mcp:${tool.name}` || busyKey === `toolGroup:${server.name}`,
+              busy: busyKey === `mcp:${tool.name}`,
               onSet: (entry, mode) => { setGlobalTool(entry, mode) },
               t,
             })))))

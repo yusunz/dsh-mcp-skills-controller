@@ -172,10 +172,14 @@ export function setSessionMode(state, kind, sessionId, name, mode, options = {})
   if (!isKind(kind) || !isKey(sessionId) || !isKey(name)) return state
   if (mode !== 'on' && mode !== 'off' && mode !== 'follow') return state
   if (mode === 'follow') {
-    // follow 是纯删除：结构不存在时无需建骨架，直接无操作。
+    // follow 只删除该名字的覆盖；行随之为空才删行。整个 kind 的恢复由 setSessionAll 负责。
     const group = findGroup(state, kind)
     const bySession = isPlainObject(group?.bySession) ? group.bySession : undefined
-    if (bySession && sessionId in bySession) deleteSessionRow(group, sessionId)
+    const row = isPlainObject(bySession?.[sessionId]) ? bySession[sessionId] : undefined
+    if (row !== undefined && name in row) {
+      delete row[name]
+      if (Object.keys(row).length === 0) deleteSessionRow(group, sessionId)
+    }
     return state
   }
   const group = ensureGroup(state, kind)

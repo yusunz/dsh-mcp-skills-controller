@@ -227,14 +227,22 @@ export function apply(ctx, rawConfig = {}) {
             mutate: () => setSessionMode(state, 'mcpTools', session, item, mode),
           })
         }
-        if (!catalog.some((server) => server.name === item)) {
+        const server = catalog.find((entry) => entry.name === item)
+        if (server === undefined) {
           throw new InvalidArgument('invalid-item', `未知的 MCP 服务器或工具：${item}`)
         }
+        // 服务器开关是整组总开关：同时清掉该服务器的工具级例外，点开就是全开。
         return commitSession({
           kind,
           session,
-          changes: new Map([[item, mode]]),
-          mutate: () => setSessionMode(state, 'mcp', session, item, mode),
+          changes: new Map([
+            [item, mode],
+            ...server.tools.map((name) => [name, 'follow']),
+          ]),
+          mutate: () => {
+            setSessionMode(state, 'mcp', session, item, mode)
+            for (const name of server.tools) setSessionMode(state, 'mcpTools', session, name, 'follow')
+          },
         })
       }
       // skills 写路径只读一次目录：来源判断、立即重算与返回快照共用同一份读数。
@@ -286,6 +294,20 @@ export function apply(ctx, rawConfig = {}) {
           })
         }
         items = catalog.map((entry) => entry.name)
+        const toolNames = catalog.flatMap((entry) => entry.tools)
+        // 服务器全集批量也是整组重置：清掉全部工具级例外，冻结表里的工具项一起跟随。
+        return commitSession({
+          kind,
+          session,
+          changes: new Map([
+            ...items.map((name) => [name, mode]),
+            ...toolNames.map((name) => [name, 'follow']),
+          ]),
+          mutate: () => {
+            setSessionAll(state, 'mcp', session, mode, items)
+            setSessionAll(state, 'mcpTools', session, 'follow', [])
+          },
+        })
       } else {
         skillsCatalog = await readSessionSkills(session)
         items = skillsCatalog.skills.map((row) => row.name)
@@ -317,9 +339,15 @@ export function apply(ctx, rawConfig = {}) {
           const nextMode = mode ?? (enabled === true ? 'on' : 'off')
           return commitGlobal(() => setGlobalMode(state, 'mcpTools', item, nextMode))
         }
-        if (!catalog.some((server) => server.name === item)) {
+        const server = catalog.find((entry) => entry.name === item)
+        if (server === undefined) {
           throw new InvalidArgument('invalid-item', `未知的 MCP 服务器或工具：${item}`)
         }
+        // 服务器开关是整组总开关：同时清掉该服务器的工具级例外，点开就是全开。
+        return commitGlobal(() => {
+          setGlobalEnabled(state, 'mcp', item, enabled)
+          for (const name of server.tools) setGlobalMode(state, 'mcpTools', name, 'follow')
+        })
       }
       return commitGlobal(() => setGlobalEnabled(state, kind, item, enabled))
     },
@@ -350,6 +378,11 @@ export function apply(ctx, rawConfig = {}) {
           return commitGlobal(() => setGlobalAll(state, 'mcpTools', nextEnabled, target.tools))
         }
         items = catalog.map((entry) => entry.name)
+        // 服务器全集批量同样清掉工具例外，避免「全部关」后仍有工具可见。
+        return commitGlobal(() => {
+          setGlobalAll(state, 'mcp', enabled, items)
+          for (const name of Object.keys(state.mcpTools.global)) delete state.mcpTools.global[name]
+        })
       } else {
         const catalog = await catalogs.skillsGlobal()
         items = catalog.skills
