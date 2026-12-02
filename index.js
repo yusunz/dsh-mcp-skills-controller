@@ -40,6 +40,7 @@ import { createCatalogs } from './src/catalogs.js'
 import { isProjectSource, skillGroupOf, skillOrigin } from './src/skill-origin.js'
 import { isPackedPath } from './src/skill-path.js'
 import { createMcpMaskEngine } from './src/masks.js'
+import { globalServerOn, globalToolOn, resolveServer, resolveTool } from './src/mcp-effective.js'
 import { createSkillShadowEngine } from './src/shadows.js'
 import * as views from './src/views.js'
 import { openDirectory } from './src/reveal.js'
@@ -140,6 +141,58 @@ export function apply(ctx, rawConfig = {}) {
       }
     })
   }
+
+  /**
+   * 工具写完后归一：某服务器的全部工具都生效为开、而服务器本身是关的，就提升为
+   * 「服务器开 + 清空全部工具例外」——避免「服务器关着逐个打开工具」留下一堆
+   * 冗余记录与 ↺。部分工具开仍然是例外，不动。
+   * @param scope 'global' | 'session'
+   * @returns 是否发生了归一。
+   */
+  const promoteServerIfAllOn = (scope, sessionId, catalog, serverName) => {
+    const server = catalog.find((entry) => entry.name === serverName)
+    if (server === undefined) return false
+    const targets = mcpToolTargets(server)
+    if (targets.length === 0) return false
+    const isGlobal = scope === 'global'
+    const serverOn = isGlobal
+      ? globalServerOn(state, serverName)
+      : resolveServer(state, sessionId, serverName)
+    if (serverOn) return false
+    const allOn = targets.every((tool) => (isGlobal
+      ? globalToolOn(state, serverName, tool.rawName)
+      : resolveTool(state, sessionId, serverName, tool.rawName, false)))
+    if (!allOn) return false
+    if (isGlobal) {
+      setGlobalEnabled(state, 'mcp', serverName, true)
+      clearMcpToolsGlobal(state, serverName)
+    } else {
+      setSessionMode(state, 'mcp', sessionId, serverName, 'on')
+      clearMcpToolsSession(state, sessionId, serverName)
+    }
+    return true
+  }
+
+  /**
+   * 加载时归一历史数据：旧状态可能已经留下「服务器关 + 全部工具开」。
+   * 目录为空（服务未就绪）时自然跳过。
+   */
+  const normalizeAllMcpServers = () => {
+    const catalog = catalogs.mcp()
+    let changed = false
+    for (const server of catalog) {
+      if (promoteServerIfAllOn('global', undefined, catalog, server.name)) changed = true
+    }
+    for (const sessionId of Object.keys(state.mcp.sessions ?? {})) {
+      for (const server of catalog) {
+        if (promoteServerIfAllOn('session', sessionId, catalog, server.name)) changed = true
+      }
+    }
+    if (changed) persist()
+  }
+
+  // 目录可用时立刻归一一次；不可用（服务未就绪）时留到后续写操作再收敛。
+  normalizeAllMcpServers()
 
   /** MCP 会话快照：目录 + 生效值 + 三态模式。 */
   const mcpSessionPayload = (sessionId) => {
@@ -245,11 +298,27 @@ export function apply(ctx, rawConfig = {}) {
         const tool = findMcpTool(catalog, item)
         if (tool !== undefined) {
           // 工具层：状态里按「服务器 → 裸工具名」存，覆盖式语义下压过服务器开关。
+          const server = catalog.find((entry) => entry.name === tool.server)
+          const targets = server === undefined ? [] : mcpToolTargets(server)
+          const serverOn = resolveServer(state, session, tool.server)
+          // 这是最后一个未开的工具时，写完后会归一为「服务器开」。
+          const willAllOn = mode === 'on' && !serverOn && targets.length > 0
+            && targets.every((entry) => (entry.fullName === item
+              ? true
+              : resolveTool(state, session, tool.server, entry.rawName, serverOn)))
           return commitSession({
             kind,
             session,
-            changes: new Map([[item, mode]]),
-            mutate: () => setMcpToolSession(state, session, tool.server, tool.raw, mode),
+            changes: willAllOn
+              ? new Map([
+                ...targets.map((entry) => [entry.fullName, 'follow']),
+                [tool.server, 'on'],
+              ])
+              : new Map([[item, mode]]),
+            mutate: () => {
+              setMcpToolSession(state, session, tool.server, tool.raw, mode)
+              promoteServerIfAllOn('session', session, catalog, tool.server)
+            },
           })
         }
         const server = catalog.find((entry) => entry.name === item)
@@ -304,14 +373,22 @@ export function apply(ctx, rawConfig = {}) {
             throw new InvalidArgument('invalid-server', `未知的 MCP 服务器：${server}`)
           }
           const targets = mcpToolTargets(target)
+          const serverOn = resolveServer(state, session, target.name)
+          const willAllOn = mode === 'on' && !serverOn && targets.length > 0
           return commitSession({
             kind,
             session,
-            changes: new Map(targets.map((tool) => [tool.fullName, mode])),
+            changes: willAllOn
+              ? new Map([
+                ...targets.map((tool) => [tool.fullName, 'follow']),
+                [target.name, 'on'],
+              ])
+              : new Map(targets.map((tool) => [tool.fullName, mode])),
             mutate: () => {
               for (const tool of targets) {
                 setMcpToolSession(state, session, target.name, tool.rawName, mode)
               }
+              promoteServerIfAllOn('session', session, catalog, target.name)
             },
           })
         }
@@ -360,7 +437,10 @@ export function apply(ctx, rawConfig = {}) {
         const tool = findMcpTool(catalog, item)
         if (tool !== undefined) {
           const nextMode = mode ?? (enabled === true ? 'on' : 'off')
-          return commitGlobal(() => setMcpToolGlobal(state, tool.server, tool.raw, nextMode))
+          return commitGlobal(() => {
+            setMcpToolGlobal(state, tool.server, tool.raw, nextMode)
+            promoteServerIfAllOn('global', undefined, catalog, tool.server)
+          })
         }
         const server = catalog.find((entry) => entry.name === item)
         if (server === undefined) {
@@ -397,6 +477,7 @@ export function apply(ctx, rawConfig = {}) {
             for (const tool of targets) {
               setMcpToolGlobal(state, target.name, tool.rawName, nextMode)
             }
+            promoteServerIfAllOn('global', undefined, catalog, target.name)
           })
         }
         items = catalog.map((entry) => entry.name)
@@ -458,9 +539,12 @@ export function apply(ctx, rawConfig = {}) {
     shadows.clearSession(String(agent.id))
   })
 
-  // 工具集合变化（服务器重连、工具列表更新）：按冻结决策重算 deny 展开，
-  // 指纹挡住自激。
-  ctx.on('tools/change', () => { masks.reconcile() })
+  // 工具集合变化（服务器重连、工具列表更新）：先归一历史数据，再按冻结决策
+  // 重算 deny 展开，指纹挡住自激。
+  ctx.on('tools/change', () => {
+    normalizeAllMcpServers()
+    masks.reconcile()
+  })
 
   // 技能目录变化（provider 注册/注销、preset 装载）：重算遮蔽差量，指纹挡住自激。
   ctx.on('skills/change', () => { shadows.reconcile() })
