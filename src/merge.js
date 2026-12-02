@@ -84,6 +84,14 @@ function sanitizeMcpGroup(raw) {
   for (const [server, node] of Object.entries(defaults)) {
     if (!isKey(server) || !isPlainObject(node)) continue
     const clean = sanitizeServerNode(node, { session: false })
+    // 工具值与服务器全局值一致时视作跟随，丢弃（历史遗留的冗余记录）。
+    if (isPlainObject(clean.tools)) {
+      const follow = clean.enabled !== false
+      for (const [name, entry] of Object.entries(clean.tools)) {
+        if (entry.enabled === follow) delete clean.tools[name]
+      }
+      if (Object.keys(clean.tools).length === 0) delete clean.tools
+    }
     if (Object.keys(clean).length > 0) group.defaults[server] = clean
   }
   const sessions = isPlainObject(raw?.sessions) ? raw.sessions : {}
@@ -93,6 +101,18 @@ function sanitizeMcpGroup(raw) {
     for (const [server, node] of Object.entries(row)) {
       if (!isKey(server) || !isPlainObject(node)) continue
       const clean = sanitizeServerNode(node, { session: true })
+      // 会话工具与「跟随」会得到的值一致时同样丢弃：全局工具记录 > 会话服务器 > 全局服务器。
+      if (isPlainObject(clean.tools)) {
+        const serverFollow = clean.enabled !== undefined
+          ? clean.enabled
+          : group.defaults[server]?.enabled !== false
+        for (const [name, entry] of Object.entries(clean.tools)) {
+          const recorded = booleanOrUndefined(group.defaults[server]?.tools?.[name]?.enabled)
+          const follow = recorded !== undefined ? recorded : serverFollow
+          if (entry.enabled === follow) delete clean.tools[name]
+        }
+        if (Object.keys(clean.tools).length === 0) delete clean.tools
+      }
       if (Object.keys(clean).length > 0) cleanRow[server] = clean
     }
     if (Object.keys(cleanRow).length > 0) group.sessions[sessionId] = cleanRow
@@ -349,6 +369,25 @@ export function setGlobalMode(state, kind, name, mode) {
 
 // #region MCP 工具层
 
+/**
+ * 全局层工具的「跟随值」：只看服务器全局开关（工具全局层就是被写入的层）。
+ */
+function globalToolFollow(state, server) {
+  return state?.mcp?.defaults?.[server]?.enabled !== false
+}
+
+/**
+ * 会话层工具的「跟随值」：全局工具记录优先，其次会话服务器值，最后全局服务器。
+ * 判断抑制时必须排除被写入的会话工具记录本身。
+ */
+function sessionToolFollow(state, sessionId, server, raw) {
+  const recorded = booleanOrUndefined(state?.mcp?.defaults?.[server]?.tools?.[raw]?.enabled)
+  if (recorded !== undefined) return recorded
+  const sessionServer = booleanOrUndefined(state?.mcp?.sessions?.[sessionId]?.[server]?.enabled)
+  if (sessionServer !== undefined) return sessionServer
+  return state?.mcp?.defaults?.[server]?.enabled !== false
+}
+
 /** 会话层工具三态。 */
 export function mcpToolSessionMode(state, sessionId, server, raw) {
   const value = isKey(sessionId)
@@ -363,36 +402,57 @@ export function mcpToolGlobalMode(state, server, raw) {
   return value === true ? 'on' : value === false ? 'off' : 'follow'
 }
 
-/** 写会话层工具三态；follow 删除记录。工具层不做覆盖抑制。 */
+/** 写会话层工具三态；follow 或与跟随值一致时删除记录（抑制）。 */
 export function setMcpToolSession(state, sessionId, server, raw, mode) {
   if (!isPlainObject(state) || !isPlainObject(state.mcp)) return state
   if (!isKey(sessionId) || !isKey(server) || !isKey(raw)) return state
-  if (!isPlainObject(state.mcp.sessions[sessionId])) state.mcp.sessions[sessionId] = {}
-  const node = ensureNode(state.mcp.sessions[sessionId], server)
-  if (mode === 'follow') {
-    if (isPlainObject(node.tools)) delete node.tools[raw]
+  const clear = () => {
+    const node = state.mcp.sessions?.[sessionId]?.[server]
+    if (isPlainObject(node?.tools)) delete node.tools[raw]
     pruneSessionRow(state, 'mcp', sessionId)
+  }
+  if (mode === 'follow') {
+    clear()
     return state
   }
   if (mode !== 'on' && mode !== 'off') return state
+  const value = mode === 'on'
+  // 与「跟随」会得到的值一致时不落盘：关闭再打开不应留下显式 true。
+  if (value === sessionToolFollow(state, sessionId, server, raw)) {
+    clear()
+    return state
+  }
+  if (!isPlainObject(state.mcp.sessions[sessionId])) state.mcp.sessions[sessionId] = {}
+  const node = ensureNode(state.mcp.sessions[sessionId], server)
   if (!isPlainObject(node.tools)) node.tools = {}
-  node.tools[raw] = { enabled: mode === 'on' }
+  node.tools[raw] = { enabled: value }
   return state
 }
 
-/** 写全局层工具三态；follow 删除记录。true / false 都保留。 */
+/** 写全局层工具三态；follow 或与服务器全局值一致时删除记录（抑制）。 */
 export function setMcpToolGlobal(state, server, raw, mode) {
   if (!isPlainObject(state) || !isPlainObject(state.mcp)) return state
   if (!isKey(server) || !isKey(raw)) return state
-  const node = ensureNode(state.mcp.defaults, server)
-  if (mode === 'follow') {
+  const clear = () => {
+    const node = nodeOf(state.mcp.defaults, server)
+    if (node === undefined) return
     if (isPlainObject(node.tools)) delete node.tools[raw]
     pruneNode(state.mcp.defaults, server)
+  }
+  if (mode === 'follow') {
+    clear()
     return state
   }
   if (mode !== 'on' && mode !== 'off') return state
+  const value = mode === 'on'
+  // 服务器全局开时写 true 是冗余；服务器关时写 true 才是「单工具突破」。
+  if (value === globalToolFollow(state, server)) {
+    clear()
+    return state
+  }
+  const node = ensureNode(state.mcp.defaults, server)
   if (!isPlainObject(node.tools)) node.tools = {}
-  node.tools[raw] = { enabled: mode === 'on' }
+  node.tools[raw] = { enabled: value }
   return state
 }
 
