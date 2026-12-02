@@ -174,19 +174,52 @@ export function apply(ctx, rawConfig = {}) {
   }
 
   /**
-   * 加载时归一历史数据：旧状态可能已经留下「服务器关 + 全部工具开」。
-   * 目录为空（服务未就绪）时自然跳过。
+   * 工具写完后归一（关闭方向）：某服务器的全部工具都生效为关、而服务器本身是开的，
+   * 就收敛为「服务器关 + 清空全部工具例外」。与 promote 对称，避免逐个关闭后留下
+   * 一堆 `false` 记录与 ↺。部分工具关仍然是例外，不动。
+   * @param scope 'global' | 'session'
+   * @returns 是否发生了归一。
+   */
+  const demoteServerIfAllOff = (scope, sessionId, catalog, serverName) => {
+    const server = catalog.find((entry) => entry.name === serverName)
+    if (server === undefined) return false
+    const targets = mcpToolTargets(server)
+    if (targets.length === 0) return false
+    const isGlobal = scope === 'global'
+    const serverOn = isGlobal
+      ? globalServerOn(state, serverName)
+      : resolveServer(state, sessionId, serverName)
+    if (!serverOn) return false
+    const allOff = targets.every((tool) => (isGlobal
+      ? !globalToolOn(state, serverName, tool.rawName)
+      : !resolveTool(state, sessionId, serverName, tool.rawName, true)))
+    if (!allOff) return false
+    if (isGlobal) {
+      setGlobalEnabled(state, 'mcp', serverName, false)
+      clearMcpToolsGlobal(state, serverName)
+    } else {
+      setSessionMode(state, 'mcp', sessionId, serverName, 'off')
+      clearMcpToolsSession(state, sessionId, serverName)
+    }
+    return true
+  }
+
+  /**
+   * 加载时归一历史数据：旧状态可能留下「服务器关 + 全部工具开」或
+   * 「服务器开 + 全部工具关」。目录为空（服务未就绪）时自然跳过。
    */
   const normalizeAllMcpServers = () => {
     const catalog = catalogs.mcp()
     let changed = false
-    for (const server of catalog) {
-      if (promoteServerIfAllOn('global', undefined, catalog, server.name)) changed = true
-    }
-    for (const sessionId of Object.keys(state.mcp.sessions ?? {})) {
+    const normalizeScope = (scope, sessionId) => {
       for (const server of catalog) {
-        if (promoteServerIfAllOn('session', sessionId, catalog, server.name)) changed = true
+        if (promoteServerIfAllOn(scope, sessionId, catalog, server.name)) changed = true
+        if (demoteServerIfAllOff(scope, sessionId, catalog, server.name)) changed = true
       }
+    }
+    normalizeScope('global', undefined)
+    for (const sessionId of Object.keys(state.mcp.sessions ?? {})) {
+      normalizeScope('session', sessionId)
     }
     if (changed) persist()
   }
@@ -306,18 +339,30 @@ export function apply(ctx, rawConfig = {}) {
             && targets.every((entry) => (entry.fullName === item
               ? true
               : resolveTool(state, session, tool.server, entry.rawName, serverOn)))
+          // 这是最后一个还开着的工具时，写完后会归一为「服务器关」。
+          const willAllOff = mode === 'off' && serverOn && targets.length > 0
+            && targets.every((entry) => (entry.fullName === item
+              ? true
+              : !resolveTool(state, session, tool.server, entry.rawName, serverOn)))
+          const changes = willAllOn
+            ? new Map([
+              ...targets.map((entry) => [entry.fullName, 'follow']),
+              [tool.server, 'on'],
+            ])
+            : willAllOff
+              ? new Map([
+                ...targets.map((entry) => [entry.fullName, 'follow']),
+                [tool.server, 'off'],
+              ])
+              : new Map([[item, mode]])
           return commitSession({
             kind,
             session,
-            changes: willAllOn
-              ? new Map([
-                ...targets.map((entry) => [entry.fullName, 'follow']),
-                [tool.server, 'on'],
-              ])
-              : new Map([[item, mode]]),
+            changes,
             mutate: () => {
               setMcpToolSession(state, session, tool.server, tool.raw, mode)
               promoteServerIfAllOn('session', session, catalog, tool.server)
+              demoteServerIfAllOff('session', session, catalog, tool.server)
             },
           })
         }
@@ -375,6 +420,7 @@ export function apply(ctx, rawConfig = {}) {
           const targets = mcpToolTargets(target)
           const serverOn = resolveServer(state, session, target.name)
           const willAllOn = mode === 'on' && !serverOn && targets.length > 0
+          const willAllOff = mode === 'off' && serverOn && targets.length > 0
           return commitSession({
             kind,
             session,
@@ -383,12 +429,18 @@ export function apply(ctx, rawConfig = {}) {
                 ...targets.map((tool) => [tool.fullName, 'follow']),
                 [target.name, 'on'],
               ])
-              : new Map(targets.map((tool) => [tool.fullName, mode])),
+              : willAllOff
+                ? new Map([
+                  ...targets.map((tool) => [tool.fullName, 'follow']),
+                  [target.name, 'off'],
+                ])
+                : new Map(targets.map((tool) => [tool.fullName, mode])),
             mutate: () => {
               for (const tool of targets) {
                 setMcpToolSession(state, session, target.name, tool.rawName, mode)
               }
               promoteServerIfAllOn('session', session, catalog, target.name)
+              demoteServerIfAllOff('session', session, catalog, target.name)
             },
           })
         }
@@ -440,6 +492,7 @@ export function apply(ctx, rawConfig = {}) {
           return commitGlobal(() => {
             setMcpToolGlobal(state, tool.server, tool.raw, nextMode)
             promoteServerIfAllOn('global', undefined, catalog, tool.server)
+            demoteServerIfAllOff('global', undefined, catalog, tool.server)
           })
         }
         const server = catalog.find((entry) => entry.name === item)
@@ -478,6 +531,7 @@ export function apply(ctx, rawConfig = {}) {
               setMcpToolGlobal(state, target.name, tool.rawName, nextMode)
             }
             promoteServerIfAllOn('global', undefined, catalog, target.name)
+            demoteServerIfAllOff('global', undefined, catalog, target.name)
           })
         }
         items = catalog.map((entry) => entry.name)
