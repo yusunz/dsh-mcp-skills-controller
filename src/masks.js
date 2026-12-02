@@ -55,6 +55,13 @@ export function createMcpMaskEngine({ ctx, log, state, serverCatalog, sharedReso
     symbolKey: MASKS_KEY,
   })
   const { installed, generation, decisionsFor: frozenDecisions, clearSession } = registry
+  /**
+   * 正在安装掩码的会话集合，用于挡住 tools/change 的同步重入。
+   * `restrict()` 与 disposer 都会同步发 `tools/change`；`clearSession()` 释放旧
+   * 产物时触发的对账会再次进入 install。若让内层先装一层并登记，外层随后的
+   * register 会覆盖内层记录、丢掉它的 disposer，留下撤不掉的孤儿掩码层。
+   */
+  const installing = new Set()
 
   /**
    * 把服务器目录展平成决策目标：服务器行在前、工具行在后。
@@ -166,6 +173,19 @@ export function createMcpMaskEngine({ ctx, log, state, serverCatalog, sharedReso
    * `explicit` 是该会话的显式覆盖项集合（RPC 切换写入；reconcile 从上一代接手）。
    */
   const install = (agent, catalog, decisions, explicit) => {
+    const sessionId = String(agent.id)
+    // 同一会话的同步重入一律跳过：外层安装完成后会用本次决策统一收尾。
+    if (installing.has(sessionId)) return
+    installing.add(sessionId)
+    try {
+      installOnce(agent, catalog, decisions, explicit)
+    } finally {
+      installing.delete(sessionId)
+    }
+  }
+
+  /** 真正执行一次安装；只由带重入保护的 install 调用。 */
+  const installOnce = (agent, catalog, decisions, explicit) => {
     const sessionId = String(agent.id)
     const deny = denyFrom(catalog, decisions)
     const key = deny.join('\n')
