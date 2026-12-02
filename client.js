@@ -422,6 +422,10 @@ window.__ModuleLoader__.load({
 /* 会话行外层：主行 + 可选展开的工具组，两者纵向排列。 */
 .msc-itemWrap { display: flex; flex-direction: column; min-width: 0; }
 .msc-itemActions { display: inline-flex; align-items: center; gap: 4px; flex: none; align-self: center; }
+/* 行内开关容器：只做事件隔离，不改变布局。 */
+.msc-itemSwitch { display: inline-flex; align-items: center; }
+/* 可展开的会话行：整行可点（三角、连接点、标题都算），开关区除外。 */
+.msc-item[data-expandable="true"] { cursor: pointer; }
 /* 会话行展开的工具组：缩进到服务器名下方，与主行留出一点间距。 */
 .msc-itemTools { display: flex; flex-direction: column; padding: 0 6px 6px 30px; min-width: 0; }
 .msc-itemTools .msc-toolRow { padding: 2px 0; }
@@ -1074,6 +1078,9 @@ window.__ModuleLoader__.load({
         className: 'msc-item',
         'data-busy': String(busy),
         'data-open': String(toolsOpen),
+        'data-expandable': 'true',
+        // 整行（连接点、标题、三角）都是展开目标；只有开关区阻止冒泡。
+        onClick: onToggleTools,
         title: item.target ? `${item.name} — ${item.target}` : item.name,
       },
       // StateDot 语义：连接=success 绿点、未连接=error 红点（对照子代理行的运行/停止）。
@@ -1089,7 +1096,6 @@ window.__ModuleLoader__.load({
         role: 'button',
         tabIndex: 0,
         'aria-expanded': String(toolsOpen),
-        onClick: onToggleTools,
         onKeyDown: (event) => {
           if (event.key !== 'Enter' && event.key !== ' ') return
           event.preventDefault()
@@ -1104,6 +1110,11 @@ window.__ModuleLoader__.load({
       item.global === true ? t('global.on') : t('global.off')))),
       React.createElement('div', { className: 'msc-itemActions' },
       React.createElement(ExpandIndicator, { open: toolsOpen, t }),
+      React.createElement('span', {
+        className: 'msc-itemSwitch',
+        // 开关与 ↺ 是行内独立动作：不让它们触发整行的展开/收起。
+        onClick: (event) => { event.stopPropagation() },
+      },
       React.createElement(ModeControl, {
         // 服务器控件显示工具聚合值：部分开启 = 有工具级例外；点击即整组重置
         // （宿主会清掉该服务器的工具例外），所以这里不另设工具组开关。
@@ -1114,7 +1125,7 @@ window.__ModuleLoader__.load({
         onFollow: () => { void setMode(item, 'follow') },
         onChange: (mode) => { void setMode(item, mode) },
         t,
-      }))),
+      })))),
       toolsOpen && React.createElement('div', { className: 'msc-itemTools' },
       toolRows.length === 0
         ? React.createElement('div', { className: 'msc-foot' }, t('mcp.noTools'))
