@@ -35,6 +35,18 @@ export function createFrozenRegistry({ ctx, state, kind, symbolKey, isProjectRow
   const mine = new Set()
 
   /**
+   * 一行的「当前值」。
+   *
+   * 目录行可以自带 `now(sessionId, decisions)`：MCP 工具行需要读已算好的服务器
+   * 生效值（服务器行先算），通用三态合并给不出这层依赖。没有 `now` 的行回退到
+   * 通用规则（skills 行、MCP 服务器行）。
+   */
+  const valueNow = (row, sessionId, decisions) => {
+    if (typeof row.now === 'function') return row.now(sessionId, decisions) === true
+    return effectiveOn(state, kind, sessionId, row.name, { project: isProjectRow(row) }) === true
+  }
+
+  /**
    * 汇总一个会话对目录中每一项的生效决策。
    *
    * 已开始会话冻结值优先（含上一代接手的），新目录项按当前 state 冻结；
@@ -60,16 +72,17 @@ export function createFrozenRegistry({ ctx, state, kind, symbolKey, isProjectRow
           continue
         }
       }
-      decisions.set(name, effectiveOn(state, kind, sessionId, name, {
-        project: isProjectRow(row),
-      }))
+      decisions.set(name, valueNow(row, sessionId, decisions))
     }
     return decisions
   }
 
   /**
    * 合并本次 RPC 变更：on/off 写入显式覆盖并钉住，follow 删除覆盖并按当下
-   * 全局重算，未提及项沿用冻结值；目录新项按当前 state 冻结。
+   * 层级重算，未提及项沿用冻结值；目录新项按当前 state 冻结。
+   *
+   * 行可以声明 `affectedBy(changes)`：本次改了它的父项（MCP 服务器）时，未显式
+   * 覆盖的子项必须重算——否则「服务器开→关」后工具仍停留在创建时的值。
    * @returns {{ decisions: Map<string, boolean>, explicit: Set<string> }}
    */
   const mergeChanges = (agent, sessionId, catalog, changes) => {
@@ -77,9 +90,10 @@ export function createFrozenRegistry({ ctx, state, kind, symbolKey, isProjectRow
     const frozen = previous?.decisions
     const explicit = new Set(previous?.explicit ?? [])
     const decisions = new Map()
+    const present = new Set()
     for (const row of catalog) {
       const name = row.name
-      const project = isProjectRow(row)
+      present.add(name)
       const change = changes?.get?.(name)
       if (change === 'on' || change === 'off') {
         decisions.set(name, change === 'on')
@@ -87,14 +101,20 @@ export function createFrozenRegistry({ ctx, state, kind, symbolKey, isProjectRow
         continue
       }
       if (change === 'follow') {
-        decisions.set(name, effectiveOn(state, kind, sessionId, name, { project }))
+        decisions.set(name, valueNow(row, sessionId, decisions))
         explicit.delete(name)
         continue
       }
+      if (row.affectedBy?.(changes) === true && !explicit.has(name)) {
+        decisions.set(name, valueNow(row, sessionId, decisions))
+        continue
+      }
       const value = frozen?.get(name)
-      decisions.set(name, value !== undefined
-        ? value
-        : effectiveOn(state, kind, sessionId, name, { project }))
+      decisions.set(name, value !== undefined ? value : valueNow(row, sessionId, decisions))
+    }
+    // 显式集合只保留仍存在于目录里的名字：工具/技能消失后不留孤儿，避免集合无限增长。
+    for (const name of [...explicit]) {
+      if (!present.has(name)) explicit.delete(name)
     }
     return { decisions, explicit }
   }

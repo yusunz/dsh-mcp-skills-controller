@@ -10,9 +10,27 @@
  * @module views
  */
 
+import { globalToolMode, globalToolOn } from './mcp-effective.js'
 import { sessionMode } from './merge.js'
 import { skillGroupOf, skillOrigin } from './skill-origin.js'
 import { isPackedPath } from './skill-path.js'
+
+/**
+ * 服务器的工具行：优先用目录的 `toolDetails`（含描述）；旧目录结构只给了
+ * `tools`/`toolNames` 时退化出可渲染的行，不让快照因目录形状而失败。
+ */
+function toolRowsOf(server) {
+  if (Array.isArray(server.toolDetails)) return server.toolDetails
+  return (server.tools ?? []).map((name) => ({ name, rawName: name, description: '' }))
+}
+
+/** 工具行聚合：总数与生效数，供组头三态开关与行内统计。 */
+function toolStatsOf(rows, key) {
+  return {
+    total: rows.length,
+    on: rows.filter((row) => row[key] === true).length,
+  }
+}
 
 /**
  * 目录行 → 快照分类字段。返回值即 payload 的三枚键，避免两处各算一遍。
@@ -23,21 +41,33 @@ function skillFacts(source) {
   return { scope, origin, group: skillGroupOf(origin) }
 }
 
-/** 会话 MCP 快照：目录 + 生效值 + 三态模式。 */
+/** 会话 MCP 快照：目录 + 生效值 + 三态模式（服务器行附带工具行）。 */
 export function sessionMcpView({ sessionId, catalog, decisions, state }) {
   return {
     session: sessionId,
     mcp: {
-      servers: catalog.map((server) => ({
-        name: server.name,
-        transport: server.transport,
-        target: server.target,
-        tools: server.tools.length,
-        connected: server.connected,
-        global: state.mcp.global[server.name] !== false,
-        mode: sessionMode(state, 'mcp', sessionId, server.name),
-        effective: decisions.get(server.name) === true,
-      })),
+      servers: catalog.map((server) => {
+        const toolRows = toolRowsOf(server).map((tool) => ({
+          name: tool.name,
+          rawName: tool.rawName,
+          description: tool.description,
+          global: globalToolOn(state, server.name, tool.name),
+          mode: sessionMode(state, 'mcpTools', sessionId, tool.name),
+          effective: decisions.get(tool.name) === true,
+        }))
+        return {
+          name: server.name,
+          transport: server.transport,
+          target: server.target,
+          tools: server.tools.length,
+          connected: server.connected,
+          global: state.mcp.global[server.name] !== false,
+          mode: sessionMode(state, 'mcp', sessionId, server.name),
+          effective: decisions.get(server.name) === true,
+          toolStats: toolStatsOf(toolRows, 'effective'),
+          toolRows,
+        }
+      }),
     },
   }
 }
@@ -67,19 +97,30 @@ export function sessionSkillsView({ sessionId, catalog, decisions, state }) {
   }
 }
 
-/** 设置页 MCP 快照：展开区需要的裸工具名。 */
+/** 设置页 MCP 快照：服务器行附带工具行（全局工具层三态）。 */
 export function globalMcpView({ catalog, state }) {
   return {
     mcp: {
-      servers: catalog.map((server) => ({
-        name: server.name,
-        transport: server.transport,
-        target: server.target,
-        tools: server.tools.length,
-        toolNames: server.toolNames,
-        connected: server.connected,
-        enabled: state.mcp.global[server.name] !== false,
-      })),
+      servers: catalog.map((server) => {
+        const toolRows = toolRowsOf(server).map((tool) => ({
+          name: tool.name,
+          rawName: tool.rawName,
+          description: tool.description,
+          enabled: globalToolOn(state, server.name, tool.name),
+          mode: globalToolMode(state, tool.name),
+        }))
+        return {
+          name: server.name,
+          transport: server.transport,
+          target: server.target,
+          tools: server.tools.length,
+          toolNames: server.toolNames,
+          connected: server.connected,
+          enabled: state.mcp.global[server.name] !== false,
+          toolStats: toolStatsOf(toolRows, 'enabled'),
+          toolRows,
+        }
+      }),
     },
   }
 }

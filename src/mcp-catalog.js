@@ -32,7 +32,7 @@ const FALLBACK_PARSE = /^mcp__(.+?)__(.+)$/
  * @param ctx 插件上下文（经 `ctx.get` 机会式获取 `configEditor` 与 `tools`）。
  * @param log 日志对象（可为 console）。
  * @param extraServers 额外要识别的服务器名（服务器暂时没有工具时也能列出）。
- * @returns {{ serverCatalog: () => Array<{ name: string, transport: string, target: string, tools: string[], toolNames: string[], connected: boolean }> }}
+ * @returns {{ serverCatalog: () => Array<{ name: string, transport: string, target: string, tools: string[], toolNames: string[], toolDetails: Array<{ name: string, rawName: string, description: string }>, connected: boolean }> }}
  */
 export function createMcpCatalog(ctx, log, extraServers = []) {
   /**
@@ -80,32 +80,50 @@ export function createMcpCatalog(ctx, log, extraServers = []) {
   }
 
   /**
+   * 读一次全局工具视图：名字 + 描述。
+   *
+   * 目录、掩码与设置页共用这一次读数；工具服务缺失或读取失败时返回空集合，
+   * 目录退化为「只有已配置服务器」。
+   * @returns {{ names: string[], descriptions: Map<string, string> }}
+   */
+  const readGlobalTools = () => {
+    const tools = ctx.get('tools')
+    if (tools === undefined) return { names: [], descriptions: new Map() }
+    try {
+      const schemas = tools.schemas()
+      const names = []
+      const descriptions = new Map()
+      for (const schema of schemas) {
+        names.push(schema.name)
+        descriptions.set(schema.name, typeof schema.description === 'string' ? schema.description : '')
+      }
+      return { names, descriptions }
+    } catch (error) {
+      log?.warn?.(`mcp-skills-controller: cannot read global tool schemas: ${String(error?.message ?? error)}`)
+      return { names: [], descriptions: new Map() }
+    }
+  }
+
+  /**
    * 从全局工具视图里按服务器归组 MCP 工具。
    *
    * 优先用 configEditor 给的名字做前缀匹配（服务器名本身可能含 `__`），
    * 再用 `mcp__<server>__<tool>` 兜底解析没匹配上的名字。
    * @param configured 调用方已读的 configEditor 目录（复用，避免重复读 entries）。
+   * @param toolView 调用方已读的全局工具视图（名字与描述）。
    * @returns Map<serverName, 公开工具名列表>
    */
-  const toolsByServer = (configured) => {
+  const toolsByServer = (configured, toolView) => {
     /** @type {Map<string, string[]>} */
     const grouped = new Map()
-    const tools = ctx.get('tools')
-    if (tools === undefined) return grouped
-    let names = []
-    try {
-      names = tools.schemas().map((schema) => schema.name)
-    } catch (error) {
-      log?.warn?.(`mcp-skills-controller: cannot read global tool schemas: ${String(error?.message ?? error)}`)
-      return grouped
-    }
+    if (toolView.names.length === 0) return grouped
     const known = [...(configured ?? configuredServers()).keys()].sort((left, right) => right.length - left.length)
     const push = (server, toolName) => {
       const list = grouped.get(server)
       if (list === undefined) grouped.set(server, [toolName])
       else list.push(toolName)
     }
-    for (const toolName of names) {
+    for (const toolName of toolView.names) {
       if (!toolName.startsWith(PUBLIC_PREFIX)) continue
       const matched = known.find((server) => toolName.startsWith(`${PUBLIC_PREFIX}${server}__`))
       if (matched !== undefined) {
@@ -125,7 +143,8 @@ export function createMcpCatalog(ctx, log, extraServers = []) {
    */
   const serverCatalog = () => {
     const configured = configuredServers()
-    const grouped = toolsByServer(configured)
+    const toolView = readGlobalTools()
+    const grouped = toolsByServer(configured, toolView)
     const names = new Set([...configured.keys(), ...grouped.keys()])
     return [...names].sort((left, right) => left.localeCompare(right)).map((serverName) => {
       const row = configured.get(serverName)
@@ -134,10 +153,15 @@ export function createMcpCatalog(ctx, log, extraServers = []) {
         name: serverName,
         transport: row?.transport ?? 'unknown',
         target: row?.target ?? '',
-        // tools 是掩码要用的公开全名（mcp__<server>__<tool>）；toolNames 是
-        // 设置页展开区给人看的裸工具名，只做展示，不参与任何决策。
+        // tools 是掩码要用的公开全名（mcp__<server>__<tool>）；toolNames 与
+        // toolDetails 是设置页展开区给人看的裸工具名与描述，不参与决策。
         tools,
         toolNames: tools.map((toolName) => stripServerPrefix(toolName, serverName)),
+        toolDetails: tools.map((toolName) => ({
+          name: toolName,
+          rawName: stripServerPrefix(toolName, serverName),
+          description: toolView.descriptions.get(toolName) ?? '',
+        })),
         connected: grouped.has(serverName),
       }
     })

@@ -5,7 +5,9 @@
  *   - 状态文件 `$DSH_HOME/dsh-mcp-skills-controller/state.json` 单写者维护（tmp + rename
  *     原子替换，损坏回退「全默认开启」），重启不丢；
  *   - MCP：`agent/created` 时按冻结决策把 `tools.restrict({ deny })` 装到会话作用域
- *     （serial 事件保证首批 prompt 组装前就位）；deny 是展开后的精确工具名；
+ *     （serial 事件保证首批 prompt 组装前就位）；deny 是展开后的精确工具名。
+ *     决策分服务器级与工具级两层：工具级显式值压过服务器级（覆盖式），因此
+ *     「服务器关 + 单工具开」也成立；工具级同样创建时定型；
  *   - skills：`agent/created` 时经 `ctx.get('skills')` 注册同名 runtime 遮蔽
  *     （invocation 双 false），最近作用域层无条件胜出，模型 catalog 与 `/`
  *     命令同时消失；
@@ -26,6 +28,7 @@ import {
   setSessionMode,
   setGlobalAll,
   setGlobalEnabled,
+  setGlobalMode,
 } from './src/merge.js'
 import { loadStateReport, saveState } from './src/state.js'
 import { createCatalogs } from './src/catalogs.js'
@@ -35,7 +38,7 @@ import { createMcpMaskEngine } from './src/masks.js'
 import { createSkillShadowEngine } from './src/shadows.js'
 import * as views from './src/views.js'
 import { openDirectory } from './src/reveal.js'
-import { injectTokenMeta, registerRpc } from './src/rpc.js'
+import { InvalidArgument, injectTokenMeta, registerRpc } from './src/rpc.js'
 import { handleAgentCreated } from './src/agent-hooks.js'
 
 export const name = 'mcp-skills-controller'
@@ -100,6 +103,19 @@ export function apply(ctx, rawConfig = {}) {
 
   /** 会话级技能目录：只读全局层 + 本会话 preset 层，项目 skill 随 cwd 发现。 */
   const readSessionSkills = (sessionId) => catalogs.skillsFor(findAgent(sessionId))
+
+  /**
+   * 在 MCP 目录里按公开全名（`mcp__<server>__<tool>`）找工具归属。
+   * 归属由宿主判定，客户端只传名字——RPC 不能凭客户端声明决定写到哪一层。
+   */
+  const findMcpTool = (catalog, name) => {
+    for (const server of catalog) {
+      if (Array.isArray(server.tools) && server.tools.includes(name)) {
+        return { server: server.name, name }
+      }
+    }
+    return undefined
+  }
 
   /** MCP 会话快照：目录 + 生效值 + 三态模式。 */
   const mcpSessionPayload = (sessionId) => {
@@ -195,10 +211,34 @@ export function apply(ctx, rawConfig = {}) {
   const handlers = {
     sessionSnapshot,
 
-    /** 单项三态切换。项目级技能忽略全局默认，'on' 即回到默认开。 */
+    /**
+     * 单项三态切换。MCP 的 item 可以是服务器名，也可以是工具公开全名
+     * （宿主按目录判定归属）；项目级技能忽略全局默认，'on' 即回到默认开。
+     */
     sessionSet: async ({ session, kind, item, mode }) => {
+      if (kind === 'mcp') {
+        const catalog = catalogs.mcp()
+        if (findMcpTool(catalog, item) !== undefined) {
+          // 工具层走 mcpTools：覆盖式语义下它压过服务器开关。
+          return commitSession({
+            kind,
+            session,
+            changes: new Map([[item, mode]]),
+            mutate: () => setSessionMode(state, 'mcpTools', session, item, mode),
+          })
+        }
+        if (!catalog.some((server) => server.name === item)) {
+          throw new InvalidArgument('invalid-item', `未知的 MCP 服务器或工具：${item}`)
+        }
+        return commitSession({
+          kind,
+          session,
+          changes: new Map([[item, mode]]),
+          mutate: () => setSessionMode(state, 'mcp', session, item, mode),
+        })
+      }
       // skills 写路径只读一次目录：来源判断、立即重算与返回快照共用同一份读数。
-      const skillsCatalog = kind === 'skills' ? await readSessionSkills(session) : undefined
+      const skillsCatalog = await readSessionSkills(session)
       const row = skillsCatalog?.skills.find((entry) => entry.name === item)
       const project = row !== undefined && isProjectSource(row.source)
       return commitSession({
@@ -206,7 +246,7 @@ export function apply(ctx, rawConfig = {}) {
         session,
         changes: new Map([[item, mode]]),
         skillsCatalog,
-        mutate: () => setSessionMode(state, kind, session, item, mode, { project }),
+        mutate: () => setSessionMode(state, 'skills', session, item, mode, { project }),
       })
     },
 
@@ -214,13 +254,38 @@ export function apply(ctx, rawConfig = {}) {
      * 整组操作。'follow' = 删除该 kind 该会话全部覆盖并按当下全局重算全部项；
      * 'on'/'off' = 对目录全集逐项写显式覆盖。会话全集包含项目级技能，批量
      * 操作一并包含；项目级技能按自己的默认值（开）做覆盖抑制。
+     *
+     * MCP 带 `server` 时只作用于该服务器的工具组（写工具层），不碰服务器开关；
+     * 省略则是服务器全集，保持原有整组语义。
      */
-    sessionAll: async ({ session, kind, mode }) => {
+    sessionAll: async ({ session, kind, mode, server }) => {
       let items
       let projectItems = []
       let skillsCatalog
       if (kind === 'mcp') {
-        items = catalogs.mcp().map((server) => server.name)
+        const catalog = catalogs.mcp()
+        if (server !== undefined) {
+          const target = catalog.find((entry) => entry.name === server)
+          if (target === undefined) {
+            throw new InvalidArgument('invalid-server', `未知的 MCP 服务器：${server}`)
+          }
+          items = target.tools
+          return commitSession({
+            kind,
+            session,
+            changes: new Map(items.map((name) => [name, mode])),
+            mutate: () => {
+              if (mode === 'follow') {
+                // 逐项恢复跟随：setSessionAll 的 follow 会删整个 kind 行，
+                // 不能用来做「单个服务器的工具组」恢复。
+                for (const name of items) setSessionMode(state, 'mcpTools', session, name, 'follow')
+              } else {
+                setSessionAll(state, 'mcpTools', session, mode, items)
+              }
+            },
+          })
+        }
+        items = catalog.map((entry) => entry.name)
       } else {
         skillsCatalog = await readSessionSkills(session)
         items = skillsCatalog.skills.map((row) => row.name)
@@ -240,23 +305,51 @@ export function apply(ctx, rawConfig = {}) {
     globalSnapshot,
 
     /**
-     * 全局单项开关。「开」= 删除显式记录回到未记录态（默认开），不写 true；
+     * 全局单项开关。服务器层「开」= 删除显式记录回到未记录态（默认开）；
+     * 工具层用三态（mode：on / off / follow），因为它的默认值取决于服务器。
      * 随后重算全部在线会话：已开始会话因冻结决策表不动（不追溯），空白会话
      * （新会话页背后的提前创建 agent）实时跟随新默认。
      */
-    globalSet: async ({ kind, item, enabled }) => commitGlobal(
-      () => setGlobalEnabled(state, kind, item, enabled),
-    ),
+    globalSet: async ({ kind, item, enabled, mode }) => {
+      if (kind === 'mcp') {
+        const catalog = catalogs.mcp()
+        if (findMcpTool(catalog, item) !== undefined) {
+          const nextMode = mode ?? (enabled === true ? 'on' : 'off')
+          return commitGlobal(() => setGlobalMode(state, 'mcpTools', item, nextMode))
+        }
+        if (!catalog.some((server) => server.name === item)) {
+          throw new InvalidArgument('invalid-item', `未知的 MCP 服务器或工具：${item}`)
+        }
+      }
+      return commitGlobal(() => setGlobalEnabled(state, kind, item, enabled))
+    },
 
     /**
      * 全局整组开关；重算语义同 globalSet。项目级技能不在全局目录里。
      * group 省略 = 全部 skills；指定时只作用于该展示分组（user / plugin /
      * preset / other），由宿主按 source 分类挑选，客户端不传名字列表。
+     * MCP 带 `server` 时只作用于该服务器的工具组（写工具层）。
      */
-    globalAll: async ({ kind, enabled, group }) => {
+    globalAll: async ({ kind, enabled, group, server, mode }) => {
       let items
       if (kind === 'mcp') {
-        items = catalogs.mcp().map((server) => server.name)
+        const catalog = catalogs.mcp()
+        if (server !== undefined) {
+          const target = catalog.find((entry) => entry.name === server)
+          if (target === undefined) {
+            throw new InvalidArgument('invalid-server', `未知的 MCP 服务器：${server}`)
+          }
+          if (mode === 'follow') {
+            // 工具组恢复跟随：逐项删除全局工具记录，回到「跟随服务器」。
+            return commitGlobal(() => {
+              for (const name of target.tools) setGlobalMode(state, 'mcpTools', name, 'follow')
+            })
+          }
+          // 工具组「全部开」写成显式 true：覆盖式语义下它要能突破服务器关。
+          const nextEnabled = mode === undefined ? enabled : mode === 'on'
+          return commitGlobal(() => setGlobalAll(state, 'mcpTools', nextEnabled, target.tools))
+        }
+        items = catalog.map((entry) => entry.name)
       } else {
         const catalog = await catalogs.skillsGlobal()
         items = catalog.skills

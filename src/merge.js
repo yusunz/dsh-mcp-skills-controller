@@ -1,16 +1,33 @@
-// 三态合并纯函数：维护 mcp / skills 两类资源的「全局开关 + 每会话覆盖」状态。
+// 三态合并纯函数：维护 mcp / mcpTools / skills 三类资源的「全局开关 + 每会话覆盖」。
 // 约定（单写者模式）：
 // - 调用方（index.js）在内存持有权威 state 对象；除 emptyState/normalizeState 外，
 //   本模块函数都就地修改传入 state 并返回同一个对象，不产生副本。
-// - global 只落盘显式 false（关闭）；「开」与「未记录」语义等价，写 true 是纯
-//   冗余 —— setGlobalEnabled(true) 删除显式记录，normalizeState 清洗遗留 true。
-// - bySession[sessionId][name] 只落盘真正偏离全局的覆盖：'off' 遇全局关、'on'
-//   遇全局开 都等价于跟随，抑制不记录（normalizeState 对遗留数据做同样清洗）；
-//   未记录 = 跟随 global；「跟随全局」即删除覆盖记录（mode 'follow'）。
+// - 默认 global 只落盘显式 false（关闭）；「开」与「未记录」语义等价，写 true 是
+//   纯冗余 —— setGlobalEnabled(true) 删除显式记录，normalizeState 清洗遗留 true。
+//   工具层（mcpTools）例外：它需要显式 true 表达「服务器关但该工具开」。
+// - 默认 bySession[sessionId][name] 只落盘真正偏离全局的覆盖：'off' 遇全局关、
+//   'on' 遇全局开 都等价于跟随，抑制不记录；工具层不做抑制（默认值随服务器变化）。
+//   未记录 = 跟随全局；「跟随全局」即删除覆盖记录（mode 'follow'）。
 // - 只读写内存对象，不做 IO，所有函数绝不抛异常。
 
 /** 支持的资源种类；冻结防止调用方误改常量。 */
-export const KINDS = Object.freeze(['mcp', 'skills'])
+export const KINDS = Object.freeze(['mcp', 'mcpTools', 'skills'])
+
+/** 当前状态文件版本；v2 引入 MCP 工具级（`mcpTools`）记录。 */
+export const CURRENT_VERSION = 2
+
+/**
+ * 每种资源在全局层的存储规则。
+ * - `explicitGlobalOn`：全局层是否允许存显式 `true`。只有工具层需要——它的
+ *   「默认」取决于所属服务器的生效值，必须能表达「服务器关但该工具开」。
+ * - `suppressMatchingOverride`：会话覆盖与该层默认值一致时是否抑制不落盘。
+ *   工具层不做抑制：它的默认值随服务器变化，按写时值抑制会误删用户意图。
+ */
+const KIND_RULES = Object.freeze({
+  mcp: { explicitGlobalOn: false, suppressMatchingOverride: true },
+  mcpTools: { explicitGlobalOn: true, suppressMatchingOverride: false },
+  skills: { explicitGlobalOn: false, suppressMatchingOverride: true },
+})
 
 /** 键是否为合法名字/会话 id：非空字符串。 */
 function isKey(value) {
@@ -29,7 +46,7 @@ function isKind(kind) {
 
 /** 返回全新空状态：带完整骨架，调用方与 UI 可直接取任意字段。 */
 export function emptyState() {
-  const state = { version: 1 }
+  const state = { version: CURRENT_VERSION }
   for (const kind of KINDS) {
     state[kind] = { global: {}, bySession: {} }
   }
@@ -62,8 +79,9 @@ function deleteSessionRow(group, sessionId) {
  * 深度清洗外部来源（磁盘/调用方）的原始状态，返回新对象；畸形内容逐项丢弃，绝不抛错。
  * - 非普通对象输入整体兜底为 emptyState()；
  * - 键必须是非空字符串：global 只收显式 false（显式 true 与「未记录=默认开」
- *   等价，清洗为未记录）；bySession 值只接受 'on'/'off'，且与 global 一致的
- *   覆盖（'on' 遇全局开、'off' 遇全局关）等价跟随，一并清洗；
+ *   等价，清洗为未记录）；工具层例外——它允许显式 true，用来表达「服务器关但
+ *   该工具开」；bySession 值只接受 'on'/'off'，做覆盖抑制的 kind 会把与 global
+ *   一致的覆盖等价跟随、一并清洗；
  * - 条目全空的会话行不保留；畸形组与未知顶层字段丢弃后，对应槽位以空容器归位，
  *   保证输出恒为 emptyState 形状（loadState 的返回值直接作为权威 state，形状必须稳定）；
  * - version 缺失或非法按当前版本 1 处理；正整数原样保留，供上层识别数据来源版本。
@@ -71,26 +89,34 @@ function deleteSessionRow(group, sessionId) {
 export function normalizeState(raw) {
   const state = emptyState()
   if (!isPlainObject(raw)) return state
-  if (Number.isInteger(raw.version) && raw.version > 0) state.version = raw.version
+  // 只升不降：比当前版本更高的状态（未来版本写下的）原样保留版本号，便于上层识别。
+  state.version = Number.isInteger(raw.version) && raw.version > CURRENT_VERSION
+    ? raw.version
+    : CURRENT_VERSION
   for (const kind of KINDS) {
+    const rules = KIND_RULES[kind]
     const group = raw[kind]
     if (!isPlainObject(group)) continue
-    // global：只收显式 false —— 「开」与「未记录」等价，显式 true 清洗为未记录。
+    // global：默认只收显式 false；允许显式开的 kind（工具层）同时保留 true。
     if (isPlainObject(group.global)) {
       for (const [name, enabled] of Object.entries(group.global)) {
-        if (isKey(name) && enabled === false) state[kind].global[name] = false
+        if (!isKey(name)) continue
+        if (enabled === false) state[kind].global[name] = false
+        else if (enabled === true && rules.explicitGlobalOn) state[kind].global[name] = true
       }
     }
-    // bySession：先在局部清洗每行，条目全空的行不进入输出；与 global 一致的
-    // 覆盖等价跟随，一并清洗（遗留数据自动瘦身）。
+    // bySession：先在局部清洗每行，条目全空的行不进入输出；做覆盖抑制的 kind
+    // 会把与 global 一致的覆盖清掉（遗留数据自动瘦身）。
     if (isPlainObject(group.bySession)) {
       for (const [sessionId, row] of Object.entries(group.bySession)) {
         if (!isKey(sessionId) || !isPlainObject(row)) continue
         const cleanRow = {}
         for (const [name, mode] of Object.entries(row)) {
           if (!isKey(name) || (mode !== 'on' && mode !== 'off')) continue
-          const globalOff = state[kind].global[name] === false
-          if ((mode === 'on' && !globalOff) || (mode === 'off' && globalOff)) continue
+          if (rules.suppressMatchingOverride) {
+            const globalOff = state[kind].global[name] === false
+            if ((mode === 'on' && !globalOff) || (mode === 'off' && globalOff)) continue
+          }
           cleanRow[name] = mode
         }
         if (Object.keys(cleanRow).length > 0) state[kind].bySession[sessionId] = cleanRow
@@ -156,14 +182,18 @@ export function setSessionMode(state, kind, sessionId, name, mode, options = {})
   if (!group) return state
   // 覆盖抑制：与默认值一致的覆盖等价于跟随，不落盘。项目级技能的默认值恒为开，
   // 因此 'on' 一律删除记录、'off' 一律保留（不受同名 global 记录影响）。
+  // 工具层不做抑制（见 KIND_RULES）：它的默认值随服务器变化，抑制会误删意图。
+  const rules = KIND_RULES[kind]
   const project = options?.project === true
-  const globalOff = group.global[name] === false
-  if ((mode === 'on' && (project || !globalOff)) || (mode === 'off' && !project && globalOff)) {
-    if (isPlainObject(group.bySession[sessionId])) {
-      delete group.bySession[sessionId][name]
-      if (Object.keys(group.bySession[sessionId]).length === 0) deleteSessionRow(group, sessionId)
+  if (rules.suppressMatchingOverride) {
+    const globalOff = group.global[name] === false
+    if ((mode === 'on' && (project || !globalOff)) || (mode === 'off' && !project && globalOff)) {
+      if (isPlainObject(group.bySession[sessionId])) {
+        delete group.bySession[sessionId][name]
+        if (Object.keys(group.bySession[sessionId]).length === 0) deleteSessionRow(group, sessionId)
+      }
+      return state
     }
-    return state
   }
   // 该会话已有畸形行时直接重置为空对象，保证写入结果形状可靠。
   if (!isPlainObject(group.bySession[sessionId])) group.bySession[sessionId] = {}
@@ -206,8 +236,10 @@ export function setGlobalEnabled(state, kind, name, enabled) {
   const group = ensureGroup(state, kind)
   if (!group) return state
   if (enabled) {
-    // 「开」= 回到未记录态（默认开）：删除显式记录，而不是写 true。
-    delete group.global[name]
+    // 默认「开」= 回到未记录态（默认开），而不是写 true；工具层例外——它必须
+    // 保留显式 true 才能在所属服务器关闭时仍然生效。
+    if (KIND_RULES[kind].explicitGlobalOn) group.global[name] = true
+    else delete group.global[name]
     return state
   }
   group.global[name] = false
@@ -220,5 +252,23 @@ export function setGlobalAll(state, kind, enabled, items) {
   for (const name of items) {
     setGlobalEnabled(state, kind, name, enabled)
   }
+  return state
+}
+
+/**
+ * 用三态写全局层：`on` / `off` / `follow`（删除记录、回到未记录）。
+ * 与 `setSessionMode` 对称，供工具层这类需要「恢复跟随」的全局开关使用；
+ * 其余 kind 的 `on` 仍是删除记录（默认开）。
+ */
+export function setGlobalMode(state, kind, name, mode) {
+  if (!isKind(kind) || !isKey(name)) return state
+  if (mode === 'follow') {
+    const group = ensureGroup(state, kind)
+    if (!group) return state
+    delete group.global[name]
+    return state
+  }
+  if (mode === 'on') return setGlobalEnabled(state, kind, name, true)
+  if (mode === 'off') return setGlobalEnabled(state, kind, name, false)
   return state
 }

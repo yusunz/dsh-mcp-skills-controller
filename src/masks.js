@@ -7,12 +7,13 @@
  * （rc.5 校验未知名字直接抛错，不支持通配符），所以 deny 必须由目录展开成实际
  * 工具名清单。
  *
- * 「创建时定型」的实现：每个会话有一张**内存冻结决策表**（serverName → on/off）。
- * 目录里首次见到某服务器时按当时的 state 算出并冻结；此后 tools/change 触发的
- * 重算只按冻结决策展开工具名，全局默认变更不追溯运行中会话。会话内手动切换经
- * `applyToAgent` 更新冻结表（实时生效）；agent 销毁时冻结表随记录丢弃，resume
- * 视为新的 agent 创建、按当下全局重新定型。冻结表挂在登记记录上，热重载后新
- * 模块经共享登记表接手上一代的冻结值，不会意外重定型。
+ * 「创建时定型」的实现：每个会话有一张**内存冻结决策表**，键同时包含服务器名
+ * 与工具全名（`mcp__<server>__<tool>`）。目录里首次见到某项时按当时的 state 算出
+ * 并冻结；此后 tools/change 触发的重算只按冻结决策展开工具名，全局默认变更不
+ * 追溯运行中会话。会话内手动切换经 `applyToAgent` 更新冻结表（实时生效）；agent
+ * 销毁时冻结表随记录丢弃，resume 视为新的 agent 创建、按当下全局重新定型。
+ * 冻结表挂在登记记录上，热重载后新模块经共享登记表接手上一代的冻结值，不会
+ * 意外重定型。
  *
  * 幂等与热重载安全照搬 mcp-toggles 的实证做法：deny 指纹相同不重装；登记表放
  * `Symbol.for` 全局键（掩码本体挂在 agent 作用域，不随模块代际消失）；本代亲手
@@ -22,6 +23,7 @@
  */
 
 import { createFrozenRegistry } from './frozen-registry.js'
+import { resolveServer, resolveTool } from './mcp-effective.js'
 import { SHARED_RESOURCE_TOOLS } from './mcp-catalog.js'
 
 /**
@@ -52,14 +54,55 @@ export function createMcpMaskEngine({ ctx, log, state, serverCatalog, sharedReso
     kind: 'mcp',
     symbolKey: MASKS_KEY,
   })
-  const { installed, generation, decisionsFor, clearSession } = registry
+  const { installed, generation, decisionsFor: frozenDecisions, clearSession } = registry
 
-  /** 由决策表展开 deny 名单；全部关闭时按配置连带共享资源工具。 */
+  /**
+   * 把服务器目录展平成决策目标：服务器行在前、工具行在后。
+   *
+   * 工具行的 `now` 读取已算好的服务器决策（覆盖式语义：工具未记录时跟随服务器）；
+   * `affectedBy` 让「会话内切服务器」级联重算工具，而显式覆盖过的工具由
+   * frozen-registry 保留——否则切一次服务器就会冲掉用户手动设置的工具。
+   */
+  const decisionRows = (catalog) => {
+    const rows = []
+    for (const server of catalog) {
+      rows.push({
+        name: server.name,
+        now: (sessionId) => resolveServer(state, sessionId, server.name),
+      })
+      for (const tool of server.tools) {
+        rows.push({
+          kind: 'tool',
+          name: tool,
+          server: server.name,
+          now: (sessionId, decisions) => resolveTool(
+            state,
+            sessionId,
+            tool,
+            decisions.get(server.name) === true,
+          ),
+          affectedBy: (changes) => changes?.has?.(server.name) === true,
+        })
+      }
+    }
+    return rows
+  }
+
+  /**
+   * 由决策表展开 deny 名单。
+   *
+   * 服务器决策与工具决策都在冻结表里；工具未记录时跟随服务器。全部服务器关闭
+   * 时按配置连带隐藏共享资源工具。
+   */
   const denyFrom = (catalog, decisions) => {
     const deny = []
     for (const server of catalog) {
-      if (decisions.get(server.name) === true) continue
-      deny.push(...server.tools)
+      const serverOn = decisions.get(server.name) !== false
+      for (const tool of server.tools) {
+        const toolDecision = decisions.get(tool)
+        const on = toolDecision === undefined ? serverOn : toolDecision
+        if (!on) deny.push(tool)
+      }
     }
     if (sharedResourceTools && catalog.length > 0
       && catalog.every((server) => decisions.get(server.name) === false)) {
@@ -68,14 +111,54 @@ export function createMcpMaskEngine({ ctx, log, state, serverCatalog, sharedReso
     return deny.sort()
   }
 
+  /** 当前全局工具名集合；工具服务不可读时返回 undefined（调用方跳过求交）。 */
+  const globalToolNames = () => {
+    try {
+      const tools = ctx.get('tools')
+      if (tools === undefined) return undefined
+      return new Set(tools.schemas().map((schema) => schema.name))
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * 装一层新掩码；失败时返回 undefined 且**不改动旧掩码**。
+   *
+   * 失败最常见的原因是 `restrict` 校验时工具已从全局消失（服务器断线 / 重连）：
+   * 目录读数与调用之间有时间差。此时用当前全局工具名与 deny 求交再试一次，把
+   * 竞态窗口压到最小；仍失败就保持旧掩码，下一轮对账再来。
+   */
+  const installMask = (agentTools, deny, sessionId) => {
+    try {
+      return ctx.effect(() => agentTools.restrict({ deny }), 'mcp-skills-controller: mcp mask')
+    } catch (error) {
+      const visible = globalToolNames()
+      const trimmed = visible === undefined ? deny : deny.filter((name) => visible.has(name))
+      if (visible !== undefined && trimmed.length < deny.length) {
+        try {
+          const dispose = ctx.effect(() => agentTools.restrict({ deny: trimmed }), 'mcp-skills-controller: mcp mask')
+          log?.debug?.(`mcp-skills-controller: session ${sessionId} mask trimmed ${deny.length - trimmed.length} stale name(s)`)
+          return dispose
+        } catch {
+          // 仍然失败：走下面的保底分支。
+        }
+      }
+      log?.debug?.(`mcp-skills-controller: cannot install mask for ${sessionId}: ${String(error?.message ?? error)}`)
+      return undefined
+    }
+  }
+
   /**
    * 按给定决策表为一个会话安装掩码。**内部方法，入口是 applyFor/applyToAgent。**
    *
-   * `restrict()` 与它返回的 disposer 都会同步发出 `tools/change`；若允许在这两次
-   * 调用之间重入，就会装出第二层掩码，随后被覆盖的记录再也撤销不掉。reconcile
-   * 用一次性重试把同步重入折叠成收尾的一轮，这里因此可以按「先摘旧、再装新」
-   * 的直线顺序写。掩码注册在 `agent.ctx` 上，但用插件自己的 ctx 包一层 effect
-   * 作为第二个持有点：插件热重载或会话销毁都不会留下抹不掉的掩码。
+   * 安装顺序是「先装新、成功后再撤旧」：这是已知 fail-open 的修复点。`restrict()`
+   * 校验未知名字会抛错（服务器断线竞态），旧实现先撤旧再装新，失败时该会话在
+   * 下一轮对账前完全放开；现在失败只意味着「新掩码没装上」，旧掩码继续生效。
+   *
+   * `restrict()` 与 disposer 都会同步发 `tools/change`，reconcile 用 rescan 折叠
+   * 重入，所以这里可以按直线顺序写。掩码注册在 `agent.ctx` 上，再用插件 ctx 的
+   * effect 包一层作为第二个持有点：插件热重载或会话销毁都不会留下抹不掉的掩码。
    * `explicit` 是该会话的显式覆盖项集合（RPC 切换写入；reconcile 从上一代接手）。
    */
   const install = (agent, catalog, decisions, explicit) => {
@@ -91,35 +174,41 @@ export function createMcpMaskEngine({ ctx, log, state, serverCatalog, sharedReso
       previous.explicit = explicit
       return
     }
-    clearSession(sessionId)
+    const agentTools = agent.ctx?.tools
+    if (deny.length > 0 && agentTools === undefined) {
+      // agent.ctx 缺失属异常场景：保留旧掩码与旧记录，下一轮对账重试。
+      return
+    }
+    let dispose
+    if (deny.length > 0) {
+      dispose = installMask(agentTools, deny, sessionId)
+      if (dispose === undefined) {
+        // 新掩码装不上：旧掩码继续生效，记录保持原样；下一轮对账按新名字集合重试。
+        return
+      }
+      log?.debug?.(`mcp-skills-controller: session ${sessionId} hides ${deny.length} MCP tool(s)`)
+    }
+    // 新产物已就位（或本来就不需要掩码），此时才撤旧。
+    if (previous !== undefined) clearSession(sessionId)
     // 记录无条件建立：deny 为空只是不装掩码，冻结决策表必须留存——否则全开
     // 会话在后续 tools/change 重算时会按当下 global 重新定型，违背「创建时定型」。
     const record = {
       generation,
       key,
-      dispose: undefined,
+      dispose,
       decisions,
       explicit,
-      release: () => { try { record.dispose?.() } catch {} },
+      release: () => { try { dispose?.() } catch {} },
     }
     registry.register(sessionId, record)
-    if (deny.length === 0) return
-    const agentTools = agent.ctx?.tools
-    if (agentTools === undefined) {
-      // agent.ctx 缺失属异常场景：撤掉记录，下一轮对账重试。
-      registry.forget(sessionId)
-      return
-    }
-    try {
-      record.dispose = ctx.effect(() => agentTools.restrict({ deny }), 'mcp-skills-controller: mcp mask')
-      log?.debug?.(`mcp-skills-controller: session ${sessionId} hides ${deny.length} MCP tool(s)`)
-    } catch (error) {
-      // `restrict` 对未知名字抛错：服务器刚断线时工具可能在两次读取之间消失。
-      // 收尾那一轮会用新的名字集合重算，所以这里不放大成故障。
-      if (installed.get(sessionId) === record) registry.forget(sessionId)
-      log?.debug?.(`mcp-skills-controller: cannot install mask for ${sessionId}: ${String(error?.message ?? error)}`)
-    }
   }
+
+  /** 决策表（对外）：把服务器目录展开成决策目标后交给共享登记表。 */
+  const decisionsFor = (agent, sessionId, catalog) => frozenDecisions(
+    agent,
+    sessionId,
+    decisionRows(catalog),
+  )
 
   /** 全量对账入口：决策沿用各会话冻结值（空白会话实时跟随），目录变化只影响 deny 展开。 */
   const applyFor = (agent, catalog) => {
@@ -166,7 +255,7 @@ export function createMcpMaskEngine({ ctx, log, state, serverCatalog, sharedReso
   const applyToAgent = (agent, changes) => {
     const sessionId = String(agent.id)
     const catalog = serverCatalog()
-    const { decisions, explicit } = registry.mergeChanges(agent, sessionId, catalog, changes)
+    const { decisions, explicit } = registry.mergeChanges(agent, sessionId, decisionRows(catalog), changes)
     install(agent, catalog, decisions, explicit)
   }
 
@@ -177,7 +266,7 @@ export function createMcpMaskEngine({ ctx, log, state, serverCatalog, sharedReso
     /** @internal 供快照统计隐藏工具数，不改动任何登记。 */
     denyFor: (agent, sessionId, catalog) => denyFrom(catalog, decisionsFor(agent, sessionId, catalog)),
     /** 供快照使用：生效决策表（空白会话实时跟随，已开始会话显示定型值）。 */
-    decisionsFor: (agent, sessionId, catalog) => decisionsFor(agent, sessionId, catalog),
+    decisionsFor,
     clearSession,
     disposeMine: registry.disposeMine,
   }

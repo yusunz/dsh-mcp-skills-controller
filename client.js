@@ -57,6 +57,8 @@ window.__ModuleLoader__.load({
       'mcp.disconnected': '未连接',
       'mcp.connected': '已连接',
       'mcp.tools': '个工具',
+      'mcp.toolGroup': '工具',
+      'action.followGroup': '恢复跟随',
       'skills.empty': '没有可见的 skills',
       'skills.incomplete': '清单可能不完整',
       'settings.title': 'MCP & Skills 全局默认',
@@ -106,6 +108,8 @@ window.__ModuleLoader__.load({
       'mcp.disconnected': 'not connected',
       'mcp.connected': 'Connected',
       'mcp.tools': 'tools',
+      'mcp.toolGroup': 'Tools',
+      'action.followGroup': 'Follow defaults',
       'skills.empty': 'No skills are visible',
       'skills.incomplete': 'The skill list may be incomplete',
       'settings.title': 'MCP & Skills defaults',
@@ -417,6 +421,12 @@ window.__ModuleLoader__.load({
   .msc-item:hover { background: var(--dsw-alias-interactive-bg-hover); }
 }
 .msc-item[data-busy="true"] { opacity: .4; }
+/* 会话行外层：主行 + 可选展开的工具组，两者纵向排列。 */
+.msc-itemWrap { display: flex; flex-direction: column; min-width: 0; }
+.msc-itemActions { display: inline-flex; align-items: center; gap: 4px; flex: none; align-self: center; }
+/* 会话行展开的工具组：缩进到服务器名下方，与主行留出一点间距。 */
+.msc-itemTools { display: flex; flex-direction: column; padding: 0 6px 6px 30px; min-width: 0; }
+.msc-itemTools .msc-toolRow { padding: 2px 0; }
 .msc-itemSlot {
   display: inline-flex; flex: none;
   align-items: center; justify-content: center;
@@ -564,7 +574,8 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.msc-tag, .msc-tool {
+/* 未连接徽标（服务器行）。工具组样式见下方 .msc-tool*。 */
+.msc-tag {
   flex: none; display: inline-flex; align-items: center;
   padding: 1px 6px;
   border: 0.5px solid var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-xs, 4px);
@@ -581,6 +592,8 @@ window.__ModuleLoader__.load({
 }
 .msc-detailsChevron { transition: transform 160ms ease; }
 .msc-row[data-open="true"] .msc-detailsChevron { transform: rotate(180deg); }
+/* 会话行的展开三角走同一个类名，但外层是 .msc-item。 */
+.msc-item[data-open="true"] .msc-detailsChevron { transform: rotate(180deg); }
 /* 展开详情：与主行同宽；描述允许换行，路径允许任意位置折行。 */
 .msc-rowDetail { display: flex; flex-direction: column; gap: 6px; padding: 0 0 12px; }
 .msc-detailDesc {
@@ -589,7 +602,24 @@ window.__ModuleLoader__.load({
 }
 .msc-detailMeta { color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px; }
 .msc-detailEmpty { color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 18px; }
-.msc-toolList { display: flex; flex-wrap: wrap; gap: 6px; }
+/* 工具组：设置页展开区与会话浮层共用。组头一行（小标题 + 恢复跟随 + 三态开关），
+   下面是逐工具行：裸名 + 单行描述 + 三态控件（设置页右侧同款开关）。 */
+.msc-toolHead { display: flex; align-items: center; gap: 8px; padding: 2px 0 6px; }
+.msc-toolHeadTitle {
+  font-size: 11px; line-height: 16px; font-weight: 500;
+  color: var(--dsw-alias-label-tertiary);
+}
+.msc-toolRows { display: flex; flex-direction: column; gap: 2px; }
+.msc-toolRow { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 3px 0; }
+.msc-toolBody { display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto; }
+.msc-toolName {
+  font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-primary);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.msc-toolDesc {
+  font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .msc-pathRow { display: flex; align-items: flex-start; gap: 10px; margin-top: 2px; }
 /* 长路径会折行；动作按钮不参与收缩，避免「所在目录」被压成两行。 */
 .msc-pathRow .msc-actionButton { flex: none; white-space: nowrap; }
@@ -702,6 +732,52 @@ window.__ModuleLoader__.load({
       }, React.createElement(RestoreGlyph)))
     }
 
+    /** 工具行：裸名 + 单行描述 + 三态控件。设置页与会话浮层共用。
+     *  valueKey：全局视图传 'enabled'，会话视图传 'effective'——两者都是「当前
+     *  实际状态」，控件显示它；显式覆盖时另出现 ↺ 恢复跟随。 */
+    function ToolRow({ tool, valueKey, busy, onSet, t }) {
+      const name = tool.rawName ?? tool.name
+      return React.createElement('div', { className: 'msc-toolRow', 'data-busy': String(busy) },
+      React.createElement('div', { className: 'msc-toolBody' },
+      React.createElement('div', { className: 'msc-toolName', title: tool.name }, name),
+      tool.description
+        ? React.createElement('div', { className: 'msc-toolDesc', title: tool.description }, tool.description)
+        : null),
+      React.createElement(ModeControl, {
+        checked: tool[valueKey] === true,
+        name,
+        busy: busy === true,
+        followable: tool.mode !== 'follow',
+        onFollow: () => { onSet(tool, 'follow') },
+        onChange: (mode) => { onSet(tool, mode) },
+        t,
+      }))
+    }
+
+    /** 工具组头：小标题 + 恢复跟随 + 三态批量开关。
+     *  onAll(enabled) 与 onFollow() 由调用方映射到对应端点，这里不认识 RPC。 */
+    function ToolGroupHead({ tools, valueKey, busy, onAll, onFollow, t }) {
+      const label = t('mcp.toolGroup')
+      const state = bulkState(tools.map((tool) => tool[valueKey] === true))
+      const action = state === true ? t('action.allOff') : t('action.allOn')
+      return React.createElement('div', { className: 'msc-toolHead' },
+      React.createElement('span', { className: 'msc-toolHeadTitle' }, label),
+      React.createElement('span', { className: 'msc-spacer' }),
+      React.createElement('button', {
+        type: 'button',
+        className: 'msc-link',
+        disabled: busy === true,
+        onClick: () => { onFollow() },
+      }, t('action.followGroup')),
+      React.createElement(SwitchButton, {
+        checked: state,
+        label,
+        title: `${label} — ${action}`,
+        disabled: busy === true,
+        onClick: () => { onAll(state !== true) },
+      }))
+    }
+
     /** skills 行共用的悬停摘要：来源、provider 与调用面只进 title，不占版面。 */
     function skillTip(item) {
       const inv = item.invocation
@@ -751,6 +827,8 @@ window.__ModuleLoader__.load({
       const { sessionId, kind, t, glyph, title, renderRow, renderEmpty, foot } = props
 
       const [open, setOpen] = React.useState(false)
+      // 展开到工具行的服务器名集合：纯 UI 状态，不写 RPC、不落盘，刷新不重置。
+      const [toolsOpen, setToolsOpen] = React.useState(() => new Set())
       // 浮层相对触发器的放置：hero 靠近视口底部时向上开，并按可用高度实时限高，
       // 避免绝对定位的菜单把整页撑出滚动条。
       const [menu, setMenu] = React.useState({ side: 'bottom', maxHeight: 560 })
@@ -825,10 +903,10 @@ window.__ModuleLoader__.load({
       const items = kind === 'mcp' ? group?.servers ?? [] : group?.skills ?? []
       const effectiveCount = items.reduce((sum, item) => sum + (item.effective === true ? 1 : 0), 0)
 
-      // 打开时、清单长度变化时、窗口缩放或任意滚动容器滚动时重新量一次。
+      // 打开时、清单长度变化、展开工具组或窗口缩放/滚动时重新量一次。
       React.useLayoutEffect(() => {
         if (open) measureMenu()
-      }, [open, measureMenu, items.length])
+      }, [open, measureMenu, items.length, toolsOpen.size])
 
       React.useEffect(() => {
         if (!open) return undefined
@@ -899,6 +977,37 @@ window.__ModuleLoader__.load({
         })
       }
 
+      /** 会话内某个服务器的工具组批量（/session/all + server，宿主按目录挑名字）。 */
+      const setAllTools = (server, mode) => {
+        if (!scoped || busyKey !== undefined) return
+        void runMutation({
+          requestRef,
+          setBusyKey,
+          setError,
+          setNotice,
+          busy: 'all',
+          run: () => api('/session/all', {
+            method: 'POST',
+            payload: { session: sessionKey, kind: 'mcp', mode, server },
+          }),
+          validate: (payload) => payload.session === undefined || String(payload.session) === sessionKey,
+          onSuccess: (payload) => {
+            setState({ phase: 'ready', data: payload })
+            if (payload.persisted === false) setNotice(t('state.unsaved'))
+          },
+        })
+      }
+
+      /** 展开 / 收起某个服务器的工具组（纯 UI 状态）。 */
+      const toggleTools = (name) => {
+        setToolsOpen((current) => {
+          const next = new Set(current)
+          if (next.has(name)) next.delete(name)
+          else next.add(name)
+          return next
+        })
+      }
+
       return React.createElement('div', { className: 'msc-wrap', ref: rootRef },
       React.createElement('button', {
         type: 'button',
@@ -962,8 +1071,13 @@ window.__ModuleLoader__.load({
       items.map((item) => renderRow({
         item,
         busy: busyKey === 'all' || busyKey === `${kind}:${item.name}`,
+        busyKey,
         setMode,
         t,
+        // 只有 MCP 行用到：展开工具组的纯 UI 状态与切换回调、按服务器的工具组批量。
+        toolsOpen: toolsOpen.has(item.name),
+        onToggleTools: () => { toggleTools(item.name) },
+        setAllTools,
       })),
 
       error !== undefined && React.createElement('div', { className: 'msc-err', role: 'alert' }, error),
@@ -972,17 +1086,20 @@ window.__ModuleLoader__.load({
       foot?.(group)))
     }
 
-    /** MCP 会话行：CatalogTree 行基准 —— 连接状态点 + 标题/副行 + 右侧三态控件。 */
-    function renderMcpRow({ item, busy, setMode, t }) {
+    /** MCP 会话行：CatalogTree 行基准 —— 连接点 + 标题/副行 + 展开三角 + 三态控件；
+     *  展开后列出该服务器的工具行（工具级覆盖，覆盖式压过服务器开关）。 */
+    function renderMcpRow({ item, busy, busyKey, setMode, t, toolsOpen, onToggleTools, setAllTools }) {
       // 副标题只放能一眼比较的短信息；完整 target 塞进 title（长命令被截断反而难辨认）。
       const toolsPart = typeof item.tools === 'number' ? `${item.tools} ${t('mcp.tools')}` : ''
       const meta = [toolsPart, item.transport]
         .filter((part) => part !== undefined && part !== null && part !== '')
         .join(' · ')
-      return React.createElement('div', {
-        key: item.name,
+      const toolRows = Array.isArray(item.toolRows) ? item.toolRows : []
+      return React.createElement('div', { key: item.name, className: 'msc-itemWrap' },
+      React.createElement('div', {
         className: 'msc-item',
         'data-busy': String(busy),
+        'data-open': String(toolsOpen),
         title: item.target ? `${item.name} — ${item.target}` : item.name,
       },
       // StateDot 语义：连接=success 绿点、未连接=error 红点（对照子代理行的运行/停止）。
@@ -993,13 +1110,26 @@ window.__ModuleLoader__.load({
         role: 'img',
         'aria-label': item.connected === true ? t('mcp.connected') : t('mcp.disconnected'),
       })),
-      React.createElement('div', { className: 'msc-itemBody' },
+      React.createElement('div', {
+        className: 'msc-itemBody',
+        role: 'button',
+        tabIndex: 0,
+        'aria-expanded': String(toolsOpen),
+        onClick: onToggleTools,
+        onKeyDown: (event) => {
+          if (event.key !== 'Enter' && event.key !== ' ') return
+          event.preventDefault()
+          onToggleTools()
+        },
+      },
       React.createElement('div', { className: 'msc-itemLabel' },
       React.createElement('span', { className: 'msc-itemName' }, item.name)),
       React.createElement('div', { className: 'msc-itemSecondary' },
       React.createElement('span', { className: 'msc-itemSecondaryMain' }, meta),
       React.createElement('span', { className: 'msc-itemSecondaryGlob' },
       item.global === true ? t('global.on') : t('global.off')))),
+      React.createElement('div', { className: 'msc-itemActions' },
+      React.createElement(ExpandIndicator, { open: toolsOpen, t }),
       React.createElement(ModeControl, {
         // 控件显示「当前实际生效值」：无覆盖时即全局状态；有覆盖时是显式值，
         // 此时出现 ↺ 单项恢复跟随。
@@ -1010,7 +1140,27 @@ window.__ModuleLoader__.load({
         onFollow: () => { void setMode(item, 'follow') },
         onChange: (mode) => { void setMode(item, mode) },
         t,
-      }))
+      }))),
+      toolsOpen && React.createElement('div', { className: 'msc-itemTools' },
+      toolRows.length === 0
+        ? React.createElement('div', { className: 'msc-foot' }, t('mcp.noTools'))
+        : React.createElement('div', { className: 'msc-toolRows' },
+          React.createElement(ToolGroupHead, {
+            tools: toolRows,
+            valueKey: 'effective',
+            busy: busyKey === 'all',
+            onAll: (enabled) => { setAllTools(item.name, enabled ? 'on' : 'off') },
+            onFollow: () => { setAllTools(item.name, 'follow') },
+            t,
+          }),
+          toolRows.map((tool) => React.createElement(ToolRow, {
+            key: tool.name,
+            tool,
+            valueKey: 'effective',
+            busy: busyKey === 'all' || busyKey === `mcp:${tool.name}`,
+            onSet: (entry, mode) => { setMode({ name: entry.name }, mode) },
+            t,
+          })))))
     }
 
     /** Skills 会话行：标题=skill 名（项目级带「项目」标签），副行=描述单行省略。 */
@@ -1152,6 +1302,49 @@ window.__ModuleLoader__.load({
         })
       }
 
+      /** 写工具层全局三态（/global/set + mode；_follow_ 删除工具记录）。 */
+      const setGlobalTool = (tool, mode) => {
+        if (busyKey !== undefined) return
+        void runMutation({
+          requestRef,
+          setBusyKey,
+          setError,
+          setNotice,
+          busy: `mcp:${tool.name}`,
+          run: () => api('/global/set', {
+            method: 'POST',
+            payload: { kind: 'mcp', item: tool.name, mode },
+          }),
+          onSuccess: (payload) => {
+            setState({ phase: 'ready', data: payload })
+            if (payload.persisted === false) setNotice(t('state.unsaved'))
+          },
+        })
+      }
+
+      /** 写某个服务器工具组的全局批量（/global/all + server）。 */
+      const setGlobalToolGroup = (server, command) => {
+        if (busyKey !== undefined) return
+        const payload = command.mode === undefined
+          ? { kind: 'mcp', server: server.name, enabled: command.enabled }
+          : { kind: 'mcp', server: server.name, mode: command.mode }
+        void runMutation({
+          requestRef,
+          setBusyKey,
+          setError,
+          setNotice,
+          busy: `toolGroup:${server.name}`,
+          run: () => api('/global/all', {
+            method: 'POST',
+            payload,
+          }),
+          onSuccess: (payload) => {
+            setState({ phase: 'ready', data: payload })
+            if (payload.persisted === false) setNotice(t('state.unsaved'))
+          },
+        })
+      }
+
       /** 展开 / 收起某一行；刷新数据不会重置展开状态。 */
       const toggleExpanded = (kind, name) => {
         setExpanded((current) => {
@@ -1211,14 +1404,14 @@ window.__ModuleLoader__.load({
         }))
       }
 
-      /** 全局 MCP 行：主行（题 + 说明 + 展开/开关）+ 展开后的工具列表。 */
+      /** 全局 MCP 行：主行（题 + 说明 + 展开/开关）+ 展开后的工具组。 */
       const renderMcpRow = (server) => {
         const open = isExpanded('mcp', server.name)
         const toolsPart = typeof server.tools === 'number' ? `${server.tools} ${t('mcp.tools')}` : ''
         const meta = [toolsPart, server.transport]
           .filter((part) => part !== undefined && part !== null && part !== '')
           .join(' · ')
-        const toolNames = Array.isArray(server.toolNames) ? server.toolNames : []
+        const toolRows = Array.isArray(server.toolRows) ? server.toolRows : []
         return React.createElement('div', {
           key: server.name,
           className: 'msc-row',
@@ -1256,15 +1449,25 @@ window.__ModuleLoader__.load({
           },
         }))),
         open && React.createElement('div', { className: 'msc-rowDetail' },
-        toolNames.length === 0
+        toolRows.length === 0
           ? React.createElement('div', { className: 'msc-detailEmpty' }, t('mcp.noTools'))
-          : React.createElement('div', { className: 'msc-toolList' },
-            toolNames.map((toolName) => React.createElement('span', {
-              key: toolName,
-              className: 'msc-tool',
-              // 展开区显示裸工具名；完整公开名留作 hover，便于核对或复制。
-              title: `mcp__${server.name}__${toolName}`,
-            }, toolName)))))
+          : React.createElement('div', { className: 'msc-toolRows' },
+            React.createElement(ToolGroupHead, {
+              tools: toolRows,
+              valueKey: 'enabled',
+              busy: busyKey === `toolGroup:${server.name}`,
+              onAll: (enabled) => { setGlobalToolGroup(server, { enabled }) },
+              onFollow: () => { setGlobalToolGroup(server, { mode: 'follow' }) },
+              t,
+            }),
+            toolRows.map((tool) => React.createElement(ToolRow, {
+              key: tool.name,
+              tool,
+              valueKey: 'enabled',
+              busy: busyKey === `mcp:${tool.name}` || busyKey === `toolGroup:${server.name}`,
+              onSet: (entry, mode) => { setGlobalTool(entry, mode) },
+              t,
+            })))))
       }
 
       /** 全局 Skills 行：主行（描述单行省略 + 展开/开关）+ 展开后的完整描述与位置。 */

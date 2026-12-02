@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "MCP & Skills Controller",
-    "description": "Unified visibility control for MCP servers and skills with persistent global defaults plus per-session tri-state overrides, covering subagents; zero intrusion, no config rewrites."
+    "description": "Unified visibility control for MCP servers, tools and skills with persistent global defaults plus per-session tri-state overrides, covering subagents; zero intrusion, no config rewrites."
   }
 }

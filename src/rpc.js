@@ -34,6 +34,18 @@ const MODES = ['on', 'off', 'follow']
 const GROUPS = ['user', 'plugin', 'preset', 'other']
 
 /**
+ * 参数校验失败时抛出带 code 的错误，路由层统一转 400 信封。
+ * handlers（index.js）也复用它：宿主按目录判定 item 归属，未知名字要在
+ * 业务层拒绝，不能静默写进状态。
+ */
+export class InvalidArgument extends Error {
+  constructor(code, message) {
+    super(message)
+    this.code = code
+  }
+}
+
+/**
  * 创建并注册 RPC 路由。
  * @param ctx 插件上下文（须注入 webServer）。
  * @param params.token 本代模块的访问令牌。
@@ -81,13 +93,6 @@ export function registerRpc(ctx, { token, log, handlers }) {
   }
 
   /** 参数校验失败时抛出带 code 的错误，路由层统一转 400 信封。 */
-  class InvalidArgument extends Error {
-    constructor(code, message) {
-      super(message)
-      this.code = code
-    }
-  }
-
   const requireSession = (value) => {
     if (typeof value !== 'string' || value.length === 0) {
       throw new InvalidArgument('missing-session', '缺少会话 id')
@@ -126,6 +131,15 @@ export function registerRpc(ctx, { token, log, handlers }) {
   const requireGroup = (value) => {
     if (!GROUPS.includes(value)) {
       throw new InvalidArgument('invalid-group', "group 必须是 'user'、'plugin'、'preset' 或 'other'")
+    }
+    return value
+  }
+
+  /** 可选服务器名（MCP 工具组批量）：省略表示整个服务器全集。 */
+  const requireOptionalServer = (value) => {
+    if (value === undefined || value === null) return undefined
+    if (typeof value !== 'string' || value.length === 0) {
+      throw new InvalidArgument('invalid-server', 'server 必须是非空字符串')
     }
     return value
   }
@@ -174,6 +188,12 @@ export function registerRpc(ctx, { token, log, handlers }) {
             kind: requireKind(body.kind),
             mode: requireMode(body.mode),
           }
+          // server 只用于 MCP：限定「只对该服务器的工具组批处理」，省略即服务器全集。
+          const server = requireOptionalServer(body.server)
+          if (server !== undefined) {
+            if (args.kind !== 'mcp') throw new InvalidArgument('invalid-server', 'server 仅适用于 mcp')
+            args.server = server
+          }
           const { persisted, payload } = await handlers.sessionAll(args)
           return sendJson(res, 200, { ok: true, persisted, ...payload })
         }
@@ -188,7 +208,15 @@ export function registerRpc(ctx, { token, log, handlers }) {
           const args = {
             kind: requireKind(body.kind),
             item: requireItem(body.item),
-            enabled: requireEnabled(body.enabled),
+          }
+          // 工具层要三态（含「恢复跟随」），服务器层仍是布尔；两者互斥。
+          if (body.mode !== undefined) {
+            if (args.kind !== 'mcp') {
+              throw new InvalidArgument('invalid-mode', 'mode 仅适用于 mcp 工具')
+            }
+            args.mode = requireMode(body.mode)
+          } else {
+            args.enabled = requireEnabled(body.enabled)
           }
           const { persisted, payload } = await handlers.globalSet(args)
           return sendJson(res, 200, { ok: true, persisted, ...payload })
@@ -196,9 +224,20 @@ export function registerRpc(ctx, { token, log, handlers }) {
 
         if (route === '/global/all' && req.method === 'POST') {
           const body = await readBody(req)
-          const args = {
-            kind: requireKind(body.kind),
-            enabled: requireEnabled(body.enabled),
+          const args = { kind: requireKind(body.kind) }
+          const server = requireOptionalServer(body.server)
+          // 工具组要支持「全部恢复跟随」，用 mode；服务器全集仍用布尔 enabled。
+          if (body.mode !== undefined) {
+            if (args.kind !== 'mcp' || server === undefined) {
+              throw new InvalidArgument('invalid-mode', 'mode 仅适用于 mcp 工具组（需带 server）')
+            }
+            args.mode = requireMode(body.mode)
+          } else {
+            args.enabled = requireEnabled(body.enabled)
+          }
+          if (server !== undefined) {
+            if (args.kind !== 'mcp') throw new InvalidArgument('invalid-server', 'server 仅适用于 mcp')
+            args.server = server
           }
           // group 只用于 skills；MCP 没有分组概念，带上就直接拒绝，避免静默忽略。
           if (body.group !== undefined) {
