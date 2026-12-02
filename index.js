@@ -552,6 +552,21 @@ export function apply(ctx, rawConfig = {}) {
     },
 
     /**
+     * 只读诊断：定位「界面显示开启、模型却看不到工具」这类问题。
+     * 返回在线 agent、目录、该会话实际可见的 MCP 工具名与已装掩码信息。
+     */
+    diagnose: async ({ session }) => {
+      const agent = findAgent(session)
+      const catalog = catalogs.mcp()
+      return {
+        session,
+        liveAgents: (ctx.get('agents')?.list?.() ?? []).map((entry) => String(entry.id)),
+        servers: catalog.map((server) => ({ name: server.name, tools: server.tools.length })),
+        ...masks.debugFor(agent, session, catalog),
+      }
+    },
+
+    /**
      * 「查看所在目录」：只接收技能名，指令文件位置由宿主目录解析——浏览器半
      * 不能把任意路径交给系统打开，否则 RPC 会变成一条任意路径启动器。
      * 目录不可用时返回 revealed:false + reason，让 UI 显示具体原因。

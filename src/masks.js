@@ -263,6 +263,37 @@ export function createMcpMaskEngine({ ctx, log, state, serverCatalog, sharedReso
     install(agent, catalog, decisions, explicit)
   }
 
+  /**
+   * @internal 只读诊断：agent 是否找到、已装掩码指纹、agent 实际可见的 MCP 工具名。
+   * 不修改任何登记，供排障使用。
+   */
+  const debugFor = (agent, sessionId, catalog) => {
+    const record = installed.get(sessionId)
+    const tools = ctx.get('tools')
+    let mcpVisible = []
+    try {
+      if (agent !== undefined && tools !== undefined) {
+        mcpVisible = tools.schemas(agent)
+          .map((schema) => schema.name)
+          .filter((name) => name.startsWith(PUBLIC_PREFIX))
+      }
+    } catch (error) {
+      mcpVisible = [`ERROR: ${String(error?.message ?? error)}`]
+    }
+    return {
+      agentFound: agent !== undefined,
+      deny: denyFrom(catalog, decisionsFor(agent, sessionId, catalog)),
+      record: record === undefined
+        ? undefined
+        : {
+          currentGeneration: record.generation === generation,
+          keyLength: record.key.length,
+          explicitCount: record.explicit?.size ?? 0,
+        },
+      mcpVisible,
+    }
+  }
+
   return {
     reconcile,
     applyFor,
@@ -271,6 +302,7 @@ export function createMcpMaskEngine({ ctx, log, state, serverCatalog, sharedReso
     denyFor: (agent, sessionId, catalog) => denyFrom(catalog, decisionsFor(agent, sessionId, catalog)),
     /** 供快照使用：生效决策表（空白会话实时跟随，已开始会话显示定型值）。 */
     decisionsFor,
+    debugFor,
     clearSession,
     disposeMine: registry.disposeMine,
   }

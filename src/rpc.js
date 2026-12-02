@@ -250,6 +250,13 @@ export function registerRpc(ctx, { token, log, handlers }) {
           return sendJson(res, 200, { ok: true, persisted, ...payload })
         }
 
+        // 只读诊断：不改状态，只回传 agent 可见工具与掩码信息。
+        if (route === '/diagnose' && req.method === 'GET') {
+          const sessionId = requireSession(url.searchParams.get('session'))
+          const payload = await handlers.diagnose({ session: sessionId })
+          return sendJson(res, 200, { ok: true, ...payload })
+        }
+
         // 「查看所在目录」：只传技能名，路径由宿主从技能目录解析；不接受客户端路径。
         if (route === '/skills/reveal' && req.method === 'POST') {
           const body = await readBody(req)
