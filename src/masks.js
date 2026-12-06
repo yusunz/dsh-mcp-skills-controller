@@ -104,6 +104,11 @@ export function createMcpMaskEngine({ ctx, log, state, serverCatalog, sharedReso
    *
    * 服务器决策与工具决策都在冻结表里；工具未记录时跟随服务器。全部服务器关闭
    * 时按配置连带隐藏共享资源工具。
+   *
+   * on-demand 服务器（`toolLoading: 'on-demand'`）的真实工具不在全局注册表里，
+   * 没有任何工具名可 deny；它唯一注册的加载器就是服务器级开关的掩码目标。关掉
+   * 加载器后模型无法再加载该服务器的工具，上游的系统提示词目录也会因为
+   * 「加载器在这个 scope 不可见」而清空。
    */
   const denyFrom = (catalog, decisions) => {
     const deny = []
@@ -114,6 +119,7 @@ export function createMcpMaskEngine({ ctx, log, state, serverCatalog, sharedReso
         const on = toolDecision === undefined ? serverOn : toolDecision
         if (!on) deny.push(tool)
       }
+      if (!serverOn && server.loaderTool !== undefined) deny.push(server.loaderTool)
     }
     if (sharedResourceTools && catalog.length > 0
       && catalog.every((server) => decisions.get(server.name) === false)) {

@@ -75,6 +75,8 @@ window.__ModuleLoader__.load({
       'action.collapse': '收起详情',
       'action.reveal': '所在目录',
       'mcp.noTools': '没有工具',
+      'mcp.onDemand': '按需加载',
+      'mcp.onDemandHint': '工具不直接注入；模型按需通过加载器取用，关闭服务器即无法加载。',
       'reveal.unknownSkill': '技能已不存在',
       'reveal.noPath': '该技能没有文件位置',
       'reveal.missingDirectory': '目录已不存在',
@@ -131,6 +133,8 @@ window.__ModuleLoader__.load({
       'action.collapse': 'Hide details',
       'action.reveal': 'Folder',
       'mcp.noTools': 'No tools',
+      'mcp.onDemand': 'on demand',
+      'mcp.onDemandHint': 'Tools are not injected directly; the model loads them through a loader, and turning the server off blocks loading.',
       'reveal.unknownSkill': 'The skill no longer exists',
       'reveal.noPath': 'This skill has no file location',
       'reveal.missingDirectory': 'The folder no longer exists',
@@ -1092,8 +1096,12 @@ window.__ModuleLoader__.load({
      *  服务器控件以工具聚合为准：全开 / 全关 / 部分（有工具级例外）。 */
     function renderMcpRow({ item, busy, busyKey, setMode, t, toolsOpen, onToggleTools }) {
       // 副标题只放能一眼比较的短信息；完整 target 塞进 title（长命令被截断反而难辨认）。
-      const toolsPart = typeof item.tools === 'number' ? `${item.tools} ${t('mcp.tools')}` : ''
-      const meta = [toolsPart, item.transport]
+      const onDemand = item.toolLoading === 'on-demand'
+      // on-demand 服务器的 tools 恒为 0（真实工具不进全局注册表），数量改用加载器
+      // 挂起的工具数（mcpManager 的 toolCount）；拿不到就只报注入方式。
+      const toolCount = onDemand ? item.offeredTools : item.tools
+      const toolsPart = typeof toolCount === 'number' ? `${toolCount} ${t('mcp.tools')}` : ''
+      const meta = [onDemand ? t('mcp.onDemand') : '', toolsPart, item.transport]
         .filter((part) => part !== undefined && part !== null && part !== '')
         .join(' · ')
       const toolRows = Array.isArray(item.toolRows) ? item.toolRows : []
@@ -1153,7 +1161,8 @@ window.__ModuleLoader__.load({
       })))),
       toolsOpen && React.createElement('div', { className: 'msc-itemTools' },
       toolRows.length === 0
-        ? React.createElement('div', { className: 'msc-foot' }, t('mcp.noTools'))
+        ? React.createElement('div', { className: 'msc-foot' },
+          onDemand ? t('mcp.onDemandHint') : t('mcp.noTools'))
         : React.createElement('div', { className: 'msc-toolRows' },
           React.createElement(ToolGroupSummary, {
             tools: toolRows,
@@ -1437,8 +1446,11 @@ window.__ModuleLoader__.load({
        *  服务器开关以工具聚合为准，点击整组重置（宿主清掉工具例外）。 */
       const renderMcpRow = (server) => {
         const open = isExpanded('mcp', server.name)
-        const toolsPart = typeof server.tools === 'number' ? `${server.tools} ${t('mcp.tools')}` : ''
-        const meta = [toolsPart, server.transport]
+        const onDemand = server.toolLoading === 'on-demand'
+        // 同会话浮层：on-demand 服务器的工具数量取自加载器挂起的 toolCount。
+        const toolCount = onDemand ? server.offeredTools : server.tools
+        const toolsPart = typeof toolCount === 'number' ? `${toolCount} ${t('mcp.tools')}` : ''
+        const meta = [onDemand ? t('mcp.onDemand') : '', toolsPart, server.transport]
           .filter((part) => part !== undefined && part !== null && part !== '')
           .join(' · ')
         const toolRows = Array.isArray(server.toolRows) ? server.toolRows : []
@@ -1482,7 +1494,8 @@ window.__ModuleLoader__.load({
         }))),
         open && React.createElement('div', { className: 'msc-rowDetail' },
         toolRows.length === 0
-          ? React.createElement('div', { className: 'msc-detailEmpty' }, t('mcp.noTools'))
+          ? React.createElement('div', { className: 'msc-detailEmpty' },
+            onDemand ? t('mcp.onDemandHint') : t('mcp.noTools'))
           : React.createElement('div', { className: 'msc-toolRows' },
             React.createElement(ToolGroupSummary, {
               tools: toolRows,

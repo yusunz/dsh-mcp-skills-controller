@@ -24,6 +24,13 @@ export const SHARED_RESOURCE_TOOLS = [
 /** 工具名前缀：`mcp__<serverName>__<rawName>`。 */
 export const PUBLIC_PREFIX = 'mcp__'
 
+/**
+ * on-demand 模式在服务器命名空间里注册的加载器裸名。
+ * mcp-client 为 `toolLoading: 'on-demand'` 的服务器只注册这一个工具，真实工具由
+ * 模型经它按需加载，因此它不参与工具级开关，只作为服务器级开关的掩码目标。
+ */
+export const LOADER_RAW_NAME = 'load_tools'
+
 /** 从 `mcp__<server>__<tool>` 里取回服务器名的兜底解析。 */
 const FALLBACK_PARSE = /^mcp__(.+?)__(.+)$/
 
@@ -64,6 +71,8 @@ export function createMcpCatalog(ctx, log, extraServers = []) {
               ? raw.url
               : typeof raw.command === 'string' ? raw.command : '',
             rowId: typeof entry.options.id === 'string' ? entry.options.id : '',
+            // 配置里的显式声明；运行时还会用加载器是否存在再确认一次。
+            toolLoading: raw.toolLoading === 'on-demand' ? 'on-demand' : 'eager',
           })
         }
       }
@@ -74,7 +83,13 @@ export function createMcpCatalog(ctx, log, extraServers = []) {
     }
     for (const serverName of extraServers) {
       if (found.has(serverName)) continue
-      found.set(serverName, { name: serverName, transport: 'unknown', target: '', rowId: '' })
+      found.set(serverName, {
+        name: serverName,
+        transport: 'unknown',
+        target: '',
+        rowId: '',
+        toolLoading: 'eager',
+      })
     }
     return found
   }
@@ -138,17 +153,60 @@ export function createMcpCatalog(ctx, log, extraServers = []) {
   }
 
   /**
+   * 读一遍 mcp-manager 的服务器状态（机会式）。
+   *
+   * on-demand 服务器的工具不进全局注册表，`status.toolCount` 是加载器挂起的
+   * 工具数量（即该服务器实际提供多少把工具），是「按需加载 · N 个工具」的唯一
+   * 无副作用来源。服务缺失或读取失败时返回空 Map，界面退化为只显示「按需加载」。
+   * @returns Map<serverName, status>
+   */
+  const managedStatuses = () => {
+    const manager = ctx.get('mcpManager')
+    if (manager === undefined || typeof manager.list !== 'function') return new Map()
+    try {
+      return new Map(manager.list().map((view) => [view.name, view.status]))
+    } catch (error) {
+      log?.debug?.(`mcp-skills-controller: mcpManager.list unavailable: ${String(error?.message ?? error)}`)
+      return new Map()
+    }
+  }
+
+  /**
    * 当前进程里可开关的 MCP 服务器：已配置的行 ∪ 当前有工具的服务器。
+   *
+   * 每行额外带出注入方式：
+   *   - `toolLoading`：`'eager'` 或 `'on-demand'`；
+   *   - `loaderTool`：on-demand 服务器只注册的加载器全名（工具级开关不碰它）；
+   *   - `offeredTools`：on-demand 服务器实际提供的工具数量（拿不到时 undefined）。
    * @returns 按名字排序的服务器目录。
    */
   const serverCatalog = () => {
     const configured = configuredServers()
     const toolView = readGlobalTools()
     const grouped = toolsByServer(configured, toolView)
+    const statuses = managedStatuses()
     const names = new Set([...configured.keys(), ...grouped.keys()])
     return [...names].sort((left, right) => left.localeCompare(right)).map((serverName) => {
       const row = configured.get(serverName)
-      const tools = grouped.get(serverName) ?? []
+      const groupedTools = grouped.get(serverName) ?? []
+      // 强判据：全局只剩一个名字，且它就是加载器名。on-demand 的真实工具不会
+      // 出现在全局注册表，配置里显式声明则用于服务器尚未连上时的兜底。
+      const onlyLoader = groupedTools.length === 1
+        && stripServerPrefix(groupedTools[0], serverName) === LOADER_RAW_NAME
+      const toolLoading = row?.toolLoading === 'on-demand' || onlyLoader ? 'on-demand' : 'eager'
+      const loaderTool = toolLoading === 'on-demand'
+        ? groupedTools.find((toolName) => stripServerPrefix(toolName, serverName) === LOADER_RAW_NAME)
+        : undefined
+      // 加载器不属于「可开关的工具」：它由服务器级决策整体控制。真实工具
+      // （on-demand 下为空）才是工具级开关的目标。
+      const tools = loaderTool === undefined
+        ? groupedTools
+        : groupedTools.filter((toolName) => toolName !== loaderTool)
+      const status = statuses.get(serverName)
+      const offeredTools = toolLoading === 'on-demand' && status?.state === 'connected'
+        && typeof status.toolCount === 'number'
+        ? status.toolCount
+        : undefined
       return {
         name: serverName,
         transport: row?.transport ?? 'unknown',
@@ -163,6 +221,9 @@ export function createMcpCatalog(ctx, log, extraServers = []) {
           description: toolView.descriptions.get(toolName) ?? '',
         })),
         connected: grouped.has(serverName),
+        toolLoading,
+        loaderTool,
+        offeredTools,
       }
     })
   }

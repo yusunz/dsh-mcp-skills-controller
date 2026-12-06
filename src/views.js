@@ -66,6 +66,9 @@ export function sessionMcpView({ sessionId, catalog, decisions, state }) {
           target: server.target,
           tools: server.tools.length,
           connected: server.connected,
+          // 注入方式：on-demand 服务器的工具不直接注入，由模型经加载器按需取用。
+          toolLoading: server.toolLoading ?? 'eager',
+          offeredTools: server.offeredTools,
           global: globalServerOn(state, server.name),
           mode: sessionMode(state, 'mcp', sessionId, server.name),
           effective: decisions.get(server.name) === true,
@@ -121,6 +124,8 @@ export function globalMcpView({ catalog, state }) {
           tools: server.tools.length,
           toolNames: server.toolNames,
           connected: server.connected,
+          toolLoading: server.toolLoading ?? 'eager',
+          offeredTools: server.offeredTools,
           enabled: globalServerOn(state, server.name),
           toolStats: toolStatsOf(toolRows, 'enabled'),
           toolRows,
