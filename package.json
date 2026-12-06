@@ -42,6 +42,14 @@
   },
   "license": "MIT",
   "author": "yusunz",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yusunz/dsh-mcp-skills-controller.git"
+  },
+  "homepage": "https://github.com/yusunz/dsh-mcp-skills-controller#readme",
+  "bugs": {
+    "url": "https://github.com/yusunz/dsh-mcp-skills-controller/issues"
+  },
   "keywords": [
     "dsh",
     "dsh-plugin",
