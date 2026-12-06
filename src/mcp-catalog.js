@@ -15,6 +15,15 @@
 export const MCP_CLIENT_PACKAGE = '@deepseek-ai/dsh-mcp-client'
 
 /**
+ * mcp-manager 的单服务器 row（`@deepseek-ai/dsh-mcp-manager/server`）。
+ *
+ * 0.2.3 起的标准形态：每台服务器独占一个 row，config 与 mcp-client 行同形
+ * （`serverName` + transport/url/command），但由 manager 注册，因此 Connectors
+ * 面板能列出、`mcpManager.list()` 能读到状态。开关在 row 的 `disabled` 上。
+ */
+export const MCP_SERVER_ROW_PACKAGE = '@deepseek-ai/dsh-mcp-manager/server'
+
+/**
  * mcp-manager 的包名。它把服务器放在一张 `servers` 表里（Settings 写的也是
  * 这张表），再按条目动态挂载 mcp-client 实例——所以那些服务器没有独立的
  * mcp-client 行，只读 mcp-client 行会丢掉 transport / target。
@@ -102,11 +111,12 @@ export function createMcpCatalog(ctx, log, extraServers = []) {
       if (editor !== undefined) {
         for (const entry of editor.entries()) {
           const pkg = entry?.options?.name
-          if (pkg !== MCP_CLIENT_PACKAGE && pkg !== MCP_MANAGER_PACKAGE) continue
+          if (pkg !== MCP_CLIENT_PACKAGE && pkg !== MCP_SERVER_ROW_PACKAGE && pkg !== MCP_MANAGER_PACKAGE) continue
           const raw = entry.fiber?.config ?? entry.options.config
           if (typeof raw !== 'object' || raw === null) continue
           const rowId = typeof entry.options.id === 'string' ? entry.options.id : ''
-          if (pkg === MCP_CLIENT_PACKAGE) {
+          // 两种单服务器行同形：mcp-client（兼容形态）与 mcp-manager/server（0.2.3 标准形态）。
+          if (pkg === MCP_CLIENT_PACKAGE || pkg === MCP_SERVER_ROW_PACKAGE) {
             const serverName = typeof raw.serverName === 'string' ? raw.serverName : undefined
             if (serverName === undefined || serverName.length === 0) continue
             found.set(serverName, serverFacts(serverName, raw, rowId))
