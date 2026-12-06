@@ -4,6 +4,8 @@ DeepSeek Harness (DSH) 插件：用「全局持久化默认 + 会话级覆盖」
 
 装上后默认全部可见；你只在需要时关闭某些服务器、工具或技能，不会接管、断开或改写任何 MCP 连接与配置文件。
 
+[![Listed on dsh-plugin.org](https://dsh-plugin.org/badges/listed.svg)](https://dsh-plugin.org/plugins/yusunz/dsh-mcp-skills-controller)
+
 ## 功能
 
 - **全局默认**：在设置页逐项设置 MCP 服务器、MCP 工具与 skill 的默认开关，重启后保留，影响之后新建的会话。
