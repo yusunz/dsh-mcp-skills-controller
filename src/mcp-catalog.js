@@ -35,6 +35,25 @@ export const LOADER_RAW_NAME = 'load_tools'
 const FALLBACK_PARSE = /^mcp__(.+?)__(.+)$/
 
 /**
+ * 读工具清单的两代入口（唯一出处）。
+ *
+ * DSH 0.2.2 及以前是 `tools.schemas(scope?, toolSet?)`；0.2.3 起工具注册表被
+ * root 抽象，`schemas()` / `definitions()` 由 `tools.getAll(scope?)` 取代（返回
+ * ToolDefinition，模型需要的 name / description 与 ToolSchema 相同）。
+ * 省略 scope 时两者都读全局视图；给 scope 时读该作用域的可见集（已应用 shadowing
+ * 与限制），所以调用方拿到的始终是「谁看得见什么」。
+ * @param tools 工具服务（可能缺失）。
+ * @param scope 可选查看作用域（agent）。
+ * @returns 定义数组；两代 API 都不存在或服务缺失时 undefined。
+ */
+export function readToolDefinitions(tools, scope) {
+  if (tools === undefined || tools === null) return undefined
+  if (typeof tools.schemas === 'function') return tools.schemas(scope)
+  if (typeof tools.getAll === 'function') return tools.getAll(scope)
+  return undefined
+}
+
+/**
  * 构造目录读取器。
  * @param ctx 插件上下文（经 `ctx.get` 机会式获取 `configEditor` 与 `tools`）。
  * @param log 日志对象（可为 console）。
@@ -97,25 +116,35 @@ export function createMcpCatalog(ctx, log, extraServers = []) {
   /**
    * 读一次全局工具视图：名字 + 描述。
    *
-   * 目录、掩码与设置页共用这一次读数；工具服务缺失或读取失败时返回空集合，
-   * 目录退化为「只有已配置服务器」。
-   * @returns {{ names: string[], descriptions: Map<string, string> }}
+   * DSH 0.2.2 及以前用 `tools.schemas()`；0.2.3 起注册表被 root 抽象，
+   * `schemas()` / `definitions()` 由 `getAll()` 取代（返回 ToolDefinition，模型
+   * 需要的 name / description 字段与 ToolSchema 相同）。两者都不带 scope 调用
+   * 时是全局视图，所以这里只投影名字与描述，不持有 definition 引用。
+   *
+   * `readable` 表示这次是否真的拿到了清单：工具服务缺失、两代 API 都不存在、
+   * 当前部署没有挂 root（0.2.3 的 `TOOL_REGISTRY_UNAVAILABLE`）或读取抛错都是 false。
+   * 目录、掩码与设置页共用这一次读数。
+   * @returns {{ names: string[], descriptions: Map<string, string>, readable: boolean }}
    */
   const readGlobalTools = () => {
     const tools = ctx.get('tools')
-    if (tools === undefined) return { names: [], descriptions: new Map() }
+    if (tools === undefined) return { names: [], descriptions: new Map(), readable: false }
     try {
-      const schemas = tools.schemas()
+      const definitions = readToolDefinitions(tools)
+      if (definitions === undefined) return { names: [], descriptions: new Map(), readable: false }
       const names = []
       const descriptions = new Map()
-      for (const schema of schemas) {
-        names.push(schema.name)
-        descriptions.set(schema.name, typeof schema.description === 'string' ? schema.description : '')
+      for (const definition of definitions) {
+        const name = typeof definition?.name === 'string' ? definition.name : undefined
+        if (name === undefined) continue
+        names.push(name)
+        descriptions.set(name, typeof definition.description === 'string' ? definition.description : '')
       }
-      return { names, descriptions }
+      return { names, descriptions, readable: true }
     } catch (error) {
+      // 0.2.3 起没有挂 root 时 getAll() 会抛 TOOL_REGISTRY_UNAVAILABLE。
       log?.warn?.(`mcp-skills-controller: cannot read global tool schemas: ${String(error?.message ?? error)}`)
-      return { names: [], descriptions: new Map() }
+      return { names: [], descriptions: new Map(), readable: false }
     }
   }
 
@@ -228,7 +257,28 @@ export function createMcpCatalog(ctx, log, extraServers = []) {
     })
   }
 
-  return { serverCatalog }
+  /**
+   * 当前部署能否读到 MCP 工具清单。
+   *
+   * 两种读不到：读取本身失败；或读到的是「模型表层」——例如把 PTC root 挂到
+   * 全局的部署只暴露 `run_code`，此时 mcp-manager 报告有工具、清单里却没有任何
+   * `mcp__` 名字。全部服务器都没连上时清单为空是正常的，不判为不可读。
+   * 不可读意味着没有工具名可展开 deny：工具级与服务器级控制都无法生效。
+   * @returns 清单是否可用。
+   */
+  const toolsReadable = () => {
+    const view = readGlobalTools()
+    if (!view.readable) return false
+    if (view.names.some((name) => name.startsWith(PUBLIC_PREFIX))) return true
+    for (const status of managedStatuses().values()) {
+      if (status?.state === 'connected' && typeof status.toolCount === 'number' && status.toolCount > 0) {
+        return false
+      }
+    }
+    return true
+  }
+
+  return { serverCatalog, toolsReadable }
 }
 
 /** 去掉 `mcp__<server>__` 前缀；解析不出（例如兜底分组）时保留原名。 */

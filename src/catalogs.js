@@ -23,6 +23,8 @@ export function createCatalogs({ ctx, log, config }) {
   return {
     /** MCP 服务器目录（configEditor ∪ 工具前缀分组）。 */
     mcp: () => mcp.serverCatalog(),
+    /** 当前部署能否读到 MCP 工具清单；false 时 MCP 开关整体不可用。 */
+    mcpReadable: () => mcp.toolsReadable(),
     /** 会话 skills：全局层 + 该会话实际装备的 preset 层。 */
     skillsFor: (agent) => readSkills(cwdOf(agent), presetOf(agent)),
     /** 设置页 skills：全部 preset 层（全局默认对所有 preset 生效）。 */

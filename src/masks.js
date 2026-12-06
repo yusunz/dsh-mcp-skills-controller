@@ -24,7 +24,7 @@
 
 import { createFrozenRegistry } from './frozen-registry.js'
 import { resolveServer, resolveTool } from './mcp-effective.js'
-import { PUBLIC_PREFIX, SHARED_RESOURCE_TOOLS } from './mcp-catalog.js'
+import { PUBLIC_PREFIX, readToolDefinitions, SHARED_RESOURCE_TOOLS } from './mcp-catalog.js'
 
 /**
  * 进程级掩码登记表的键。热重载会重新求值本模块，模块级 Map 随之丢掉，而
@@ -128,12 +128,15 @@ export function createMcpMaskEngine({ ctx, log, state, serverCatalog, sharedReso
     return deny.sort()
   }
 
-  /** 当前全局工具名集合；工具服务不可读时返回 undefined（调用方跳过求交）。 */
+  /**
+   * 当前全局工具名集合（读取入口见 readToolDefinitions）；服务缺失、没有可用
+   * API 或读取抛错时返回 undefined（调用方跳过求交）。
+   */
   const globalToolNames = () => {
     try {
-      const tools = ctx.get('tools')
-      if (tools === undefined) return undefined
-      return new Set(tools.schemas().map((schema) => schema.name))
+      const definitions = readToolDefinitions(ctx.get('tools'))
+      if (definitions === undefined) return undefined
+      return new Set(definitions.map((definition) => definition.name))
     } catch {
       return undefined
     }
@@ -292,16 +295,22 @@ export function createMcpMaskEngine({ ctx, log, state, serverCatalog, sharedReso
   /**
    * @internal 只读诊断：agent 是否找到、已装掩码指纹、agent 实际可见的 MCP 工具名。
    * 不修改任何登记，供排障使用。
+   *
+   * 注意「模型可见」在 0.2.3+ 的 PTC 会话里恒为 0：那类 root 只对外承认 `run_code`，
+   * MCP 工具改为程序内绑定。这不是掩码失效——`restrict` 在该层之前就完成了过滤。
    */
   const debugFor = (agent, sessionId, catalog) => {
     const record = installed.get(sessionId)
     const tools = ctx.get('tools')
     let mcpVisible = []
     try {
-      if (agent !== undefined && tools !== undefined) {
-        mcpVisible = tools.schemas(agent)
-          .map((schema) => schema.name)
-          .filter((name) => name.startsWith(PUBLIC_PREFIX))
+      if (agent !== undefined) {
+        const definitions = readToolDefinitions(tools, agent)
+        if (definitions !== undefined) {
+          mcpVisible = definitions
+            .map((definition) => definition.name)
+            .filter((name) => name.startsWith(PUBLIC_PREFIX))
+        }
       }
     } catch (error) {
       mcpVisible = [`ERROR: ${String(error?.message ?? error)}`]

@@ -77,6 +77,7 @@ window.__ModuleLoader__.load({
       'mcp.noTools': '没有工具',
       'mcp.onDemand': '按需加载',
       'mcp.onDemandHint': '工具不直接注入；模型按需通过加载器取用，关闭服务器即无法加载。',
+      'mcp.unreadable': '当前部署读不到工具清单，MCP 开关无法生效。',
       'reveal.unknownSkill': '技能已不存在',
       'reveal.noPath': '该技能没有文件位置',
       'reveal.missingDirectory': '目录已不存在',
@@ -135,6 +136,7 @@ window.__ModuleLoader__.load({
       'mcp.noTools': 'No tools',
       'mcp.onDemand': 'on demand',
       'mcp.onDemandHint': 'Tools are not injected directly; the model loads them through a loader, and turning the server off blocks loading.',
+      'mcp.unreadable': 'This deployment exposes no tool list, so the MCP toggles cannot take effect.',
       'reveal.unknownSkill': 'The skill no longer exists',
       'reveal.noPath': 'This skill has no file location',
       'reveal.missingDirectory': 'The folder no longer exists',
@@ -929,6 +931,9 @@ window.__ModuleLoader__.load({
       // /state 的顶层键与 kind 同名（mcp / skills），条目数组键随种类不同。
       const group = data === undefined ? undefined : data[kind]
       const items = kind === 'mcp' ? group?.servers ?? [] : group?.skills ?? []
+      // 当前部署读不到工具清单时，MCP 开关无法展开 deny：保留可见但禁用，
+      // 避免用户点了以为生效。skills 不受影响。
+      const readable = kind !== 'mcp' || group?.readable !== false
       const effectiveCount = items.reduce((sum, item) => sum + (item.effective === true ? 1 : 0), 0)
 
       // 打开时、清单长度变化、展开工具组或窗口缩放/滚动时重新量一次。
@@ -1046,19 +1051,19 @@ window.__ModuleLoader__.load({
       React.createElement('button', {
         type: 'button',
         className: 'msc-link',
-        disabled: !scoped || busyKey !== undefined,
+        disabled: !scoped || busyKey !== undefined || !readable,
         onClick: () => { void setAll('follow') },
       }, t('action.followAll')),
       React.createElement('button', {
         type: 'button',
         className: 'msc-link',
-        disabled: !scoped || busyKey !== undefined,
+        disabled: !scoped || busyKey !== undefined || !readable,
         onClick: () => { void setAll('on') },
       }, t('action.allOn')),
       React.createElement('button', {
         type: 'button',
         className: 'msc-link',
-        disabled: !scoped || busyKey !== undefined,
+        disabled: !scoped || busyKey !== undefined || !readable,
         onClick: () => { void setAll('off') },
       }, t('action.allOff')))),
 
@@ -1074,10 +1079,15 @@ window.__ModuleLoader__.load({
       }, t('state.retry'))),
 
       data !== undefined && items.length === 0 && renderEmpty,
+      kind === 'mcp' && !readable && React.createElement('div', {
+        className: 'msc-foot',
+        'data-tone': 'warn',
+        role: 'status',
+      }, t('mcp.unreadable')),
 
       items.map((item) => renderRow({
         item,
-        busy: busyKey === 'all' || busyKey === `${kind}:${item.name}`,
+        busy: busyKey === 'all' || busyKey === `${kind}:${item.name}` || !readable,
         busyKey,
         setMode,
         t,
@@ -1275,6 +1285,8 @@ window.__ModuleLoader__.load({
 
       const data = state.phase === 'ready' ? state.data : undefined
       const mcpServers = data?.mcp?.servers ?? []
+      // 同会话浮层：部署读不到工具清单时置灰 MCP 开关并提示。
+      const mcpReadable = data === undefined || data.mcp?.readable !== false
       const skills = data?.skills?.skills ?? []
       const stateWarning = data?.stateWarning
       const skillsIncomplete = data?.skills?.complete === false
@@ -1437,7 +1449,7 @@ window.__ModuleLoader__.load({
           checked: state,
           label: t(titleKey),
           title: `${t(titleKey)} — ${action}`,
-          disabled: busyKey !== undefined,
+          disabled: busyKey !== undefined || (kind === 'mcp' && !mcpReadable),
           onClick: () => { void setGlobal(kind, undefined, state !== true) },
         }))
       }
@@ -1484,7 +1496,7 @@ window.__ModuleLoader__.load({
         React.createElement(SwitchButton, {
           checked: serverState,
           label: server.name,
-          disabled: busyKey !== undefined,
+          disabled: busyKey !== undefined || !mcpReadable,
           onClick: (event) => {
             // 开关是行内独立动作：阻止冒泡，避免点开关时同时展开/收起详情。
             event.stopPropagation()
@@ -1506,7 +1518,7 @@ window.__ModuleLoader__.load({
               key: tool.name,
               tool,
               valueKey: 'enabled',
-              busy: busyKey === `mcp:${tool.name}`,
+              busy: busyKey === `mcp:${tool.name}` || !mcpReadable,
               onSet: (entry, mode) => { setGlobalTool(entry, mode) },
               t,
             })))))
@@ -1639,6 +1651,11 @@ window.__ModuleLoader__.load({
       data !== undefined && React.createElement(React.Fragment, null,
       React.createElement('section', { className: 'msc-section' },
       renderSectionHead('section.mcp', 'mcp'),
+      !mcpReadable && React.createElement('p', {
+        className: 'msc-statusText',
+        'data-tone': 'warn',
+        role: 'status',
+      }, t('mcp.unreadable')),
       React.createElement('div', { className: 'msc-card' },
       mcpServers.length === 0
         ? React.createElement('div', { className: 'msc-emptyCard' }, t('mcp.empty'))
