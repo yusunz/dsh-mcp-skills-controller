@@ -46,11 +46,16 @@ function skillFacts(source) {
   return { scope, origin, group: skillGroupOf(origin) }
 }
 
-/** 会话 MCP 快照：目录 + 生效值 + 三态模式（服务器行附带工具行）。 */
-export function sessionMcpView({ sessionId, catalog, decisions, state }) {
+/**
+ * 会话 MCP 快照：目录 + 生效值 + 三态模式（服务器行附带工具行）。
+ * `toolsReadable` 为 false 表示当前部署读不到工具清单，服务端无法展开 deny：
+ * 客户端据此置灰开关并提示，不做「看起来能用」的假象。
+ */
+export function sessionMcpView({ sessionId, catalog, decisions, state, toolsReadable = true }) {
   return {
     session: sessionId,
     mcp: {
+      readable: toolsReadable,
       servers: catalog.map((server) => {
         const toolRows = toolRowsOf(server).map((tool) => ({
           name: tool.name,
@@ -66,6 +71,9 @@ export function sessionMcpView({ sessionId, catalog, decisions, state }) {
           target: server.target,
           tools: server.tools.length,
           connected: server.connected,
+          // 注入方式：on-demand 服务器的工具不直接注入，由模型经加载器按需取用。
+          toolLoading: server.toolLoading ?? 'eager',
+          offeredTools: server.offeredTools,
           global: globalServerOn(state, server.name),
           mode: sessionMode(state, 'mcp', sessionId, server.name),
           effective: decisions.get(server.name) === true,
@@ -103,9 +111,10 @@ export function sessionSkillsView({ sessionId, catalog, decisions, state }) {
 }
 
 /** 设置页 MCP 快照：服务器行附带工具行（全局工具层三态）。 */
-export function globalMcpView({ catalog, state }) {
+export function globalMcpView({ catalog, state, toolsReadable = true }) {
   return {
     mcp: {
+      readable: toolsReadable,
       servers: catalog.map((server) => {
         const toolRows = toolRowsOf(server).map((tool) => ({
           name: tool.name,
@@ -121,6 +130,8 @@ export function globalMcpView({ catalog, state }) {
           tools: server.tools.length,
           toolNames: server.toolNames,
           connected: server.connected,
+          toolLoading: server.toolLoading ?? 'eager',
+          offeredTools: server.offeredTools,
           enabled: globalServerOn(state, server.name),
           toolStats: toolStatsOf(toolRows, 'enabled'),
           toolRows,

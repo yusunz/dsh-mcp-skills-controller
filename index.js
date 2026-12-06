@@ -268,6 +268,7 @@ export function apply(ctx, rawConfig = {}) {
       catalog,
       decisions: masks.decisionsFor(agent, sessionId, catalog),
       state,
+      toolsReadable: catalogs.mcpReadable(),
     })
   }
 
@@ -306,7 +307,11 @@ export function apply(ctx, rawConfig = {}) {
   /** 设置页全局快照：两类目录 + 全局默认值；状态恢复警告如实带出。 */
   const globalSnapshot = async () => {
     const payload = {
-      ...views.globalMcpView({ catalog: catalogs.mcp(), state }),
+      ...views.globalMcpView({
+        catalog: catalogs.mcp(),
+        state,
+        toolsReadable: catalogs.mcpReadable(),
+      }),
       ...views.globalSkillsView({ catalog: await catalogs.skillsGlobal(), state }),
     }
     return stateWarning === undefined ? payload : { ...payload, stateWarning }
