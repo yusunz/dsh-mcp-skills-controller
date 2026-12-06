@@ -14,6 +14,13 @@
 /** mcp-client 的包名：`configEditor.entries()` 里它就是 MCP 行。 */
 export const MCP_CLIENT_PACKAGE = '@deepseek-ai/dsh-mcp-client'
 
+/**
+ * mcp-manager 的包名。它把服务器放在一张 `servers` 表里（Settings 写的也是
+ * 这张表），再按条目动态挂载 mcp-client 实例——所以那些服务器没有独立的
+ * mcp-client 行，只读 mcp-client 行会丢掉 transport / target。
+ */
+export const MCP_MANAGER_PACKAGE = '@deepseek-ai/dsh-mcp-manager'
+
 /** 由 `@deepseek-ai/dsh-mcp-resources` 注册的共享资源工具。 */
 export const SHARED_RESOURCE_TOOLS = [
   'list_mcp_resources',
@@ -62,37 +69,58 @@ export function readToolDefinitions(tools, scope) {
  */
 export function createMcpCatalog(ctx, log, extraServers = []) {
   /**
-   * 读 `configEditor` 里所有 MCP 行，拿到 serverName 与连接参数事实。
+   * 读 `configEditor` 里的 MCP 配置事实，拿到服务器名与连接参数。
+   *
+   * 两个来源：独立的 mcp-client 行（每个行一台服务器），以及 mcp-manager 的
+   * `servers` 表（Settings 编辑的就是它，manager 按条目动态挂载实例，因此没有
+   * 独立的 mcp-client 行）。同名时以 mcp-client 行为准——它更具体。
    *
    * 配置读取用 fiber 求值结果优先：`!!js` 表达式在 options.config 里保留为
    * `{ __jsExpr }` 节点，求值结果挂在 `entry.fiber.config` 上（skill-mcp-center
    * 实证的坑）；本目录只读 serverName/transport/url/command 几个字面量字段，
    * 但仍按 fiber 优先、options 兜底，避免未来字段被表达式化时读错。
-   * @returns Map<serverName, { name, transport, target, rowId }>
+   * @returns Map<serverName, { name, transport, target, rowId, toolLoading }>
    */
   const configuredServers = () => {
-    /** @type {Map<string, { name: string, transport: string, target: string, rowId: string }>} */
+    /** 从一行配置里取目录要用的字段；两个来源的形状在这几项上一致。 */
+    const serverFacts = (serverName, raw, rowId) => ({
+      name: serverName,
+      transport: typeof raw.transport === 'string' ? raw.transport : 'stdio',
+      target: typeof raw.url === 'string'
+        ? raw.url
+        : typeof raw.command === 'string' ? raw.command : '',
+      rowId,
+      // 配置里的显式声明；运行时还会用加载器是否存在再确认一次。
+      toolLoading: raw.toolLoading === 'on-demand' ? 'on-demand' : 'eager',
+    })
+
+    /** @type {Map<string, { name: string, transport: string, target: string, rowId: string, toolLoading: string }>} */
     const found = new Map()
     try {
       const editor = ctx.get('configEditor')
       // 不在这里提前 return：extraServers 必须在 configEditor 缺失时也生效。
       if (editor !== undefined) {
         for (const entry of editor.entries()) {
-          if (entry?.options?.name !== MCP_CLIENT_PACKAGE) continue
+          const pkg = entry?.options?.name
+          if (pkg !== MCP_CLIENT_PACKAGE && pkg !== MCP_MANAGER_PACKAGE) continue
           const raw = entry.fiber?.config ?? entry.options.config
           if (typeof raw !== 'object' || raw === null) continue
-          const serverName = typeof raw.serverName === 'string' ? raw.serverName : undefined
-          if (serverName === undefined || serverName.length === 0) continue
-          found.set(serverName, {
-            name: serverName,
-            transport: typeof raw.transport === 'string' ? raw.transport : 'stdio',
-            target: typeof raw.url === 'string'
-              ? raw.url
-              : typeof raw.command === 'string' ? raw.command : '',
-            rowId: typeof entry.options.id === 'string' ? entry.options.id : '',
-            // 配置里的显式声明；运行时还会用加载器是否存在再确认一次。
-            toolLoading: raw.toolLoading === 'on-demand' ? 'on-demand' : 'eager',
-          })
+          const rowId = typeof entry.options.id === 'string' ? entry.options.id : ''
+          if (pkg === MCP_CLIENT_PACKAGE) {
+            const serverName = typeof raw.serverName === 'string' ? raw.serverName : undefined
+            if (serverName === undefined || serverName.length === 0) continue
+            found.set(serverName, serverFacts(serverName, raw, rowId))
+            continue
+          }
+          // mcp-manager：读它的 servers 表，逐台补充；已有条目由 mcp-client 行决定。
+          const servers = raw.servers
+          if (typeof servers !== 'object' || servers === null || Array.isArray(servers)) continue
+          for (const [serverName, config] of Object.entries(servers)) {
+            if (serverName.length === 0) continue
+            if (typeof config !== 'object' || config === null) continue
+            if (found.has(serverName)) continue
+            found.set(serverName, serverFacts(serverName, config, rowId))
+          }
         }
       }
     } catch (error) {
