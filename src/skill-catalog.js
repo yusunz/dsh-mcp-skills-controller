@@ -23,6 +23,43 @@
  */
 
 /**
+ * 冷读某个 agent **实际可见**的技能目录：全局层 + 该 agent 的 preset 作用域链
+ * （含项目层），与 `dsh-tool-skill` 发布 catalog 时的读取口径一致。
+ *
+ * 遮蔽本身就是 agent 层里的同名 runtime 条目：它会盖住真实技能行。因此读取时
+ * 必须按 `keepRuntimeNames` 把这些行放回来，否则下一次对账会把遮蔽目标算空、
+ * 反而撤掉全部遮蔽。
+ *
+ * @param ctx 插件上下文。
+ * @param log 日志对象（可为 console）。
+ * @param options.cwd 会话工作区。
+ * @param options.scope agent 作用域键（调用方传 agent 本身）。
+ * @param options.signal 步骤取消信号（真实请求路径上传入）。
+ * @param options.keepRuntimeNames 已安装的遮蔽名集合；这些 runtime 行保留。
+ * @returns Promise<{ skills: SkillRow[], complete: boolean }>；读取失败按空目录处理。
+ */
+export async function readAgentSkillCatalog(ctx, log, options = {}) {
+  const skills = ctx.get('skills')
+  if (skills === undefined) return { skills: [], complete: false }
+  const keepRuntimeNames = options.keepRuntimeNames instanceof Set ? options.keepRuntimeNames : new Set()
+  try {
+    const view = await skills.snapshot({
+      cwd: options.cwd,
+      scope: options.scope,
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    })
+    return {
+      // runtime 行不是真实技能：只保留「本引擎装过的遮蔽」，其余一律丢掉。
+      skills: view.skills.filter((row) => row.source !== 'runtime' || keepRuntimeNames.has(row.name)),
+      complete: view.complete,
+    }
+  } catch (error) {
+    log?.debug?.(`mcp-skills-controller: agent skill catalog failed: ${String(error?.message ?? error)}`)
+    return { skills: [], complete: false }
+  }
+}
+
+/**
  * 冷读一次技能目录。
  * @param ctx 插件上下文（经 `ctx.get` 机会式获取 `skills` 与 `agentPresets`）。
  * @param log 日志对象（可为 console）。

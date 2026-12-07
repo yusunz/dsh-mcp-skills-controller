@@ -46,7 +46,7 @@ import * as views from './src/views.js'
 import { openDirectory } from './src/reveal.js'
 import { collectOrphans, pruneSessions } from './src/session-gc.js'
 import { InvalidArgument, injectTokenMeta, registerRpc } from './src/rpc.js'
-import { handleAgentCreated } from './src/agent-hooks.js'
+import { handleAgentCreated, handlePreStep } from './src/agent-hooks.js'
 
 export const name = 'mcp-skills-controller'
 /** webServer 是硬依赖（RPC 路由）；其余服务全部经 ctx.get 机会式获取，缺失降级不崩。 */
@@ -100,6 +100,9 @@ export function apply(ctx, rawConfig = {}) {
     log,
     state,
     readCatalog: catalogs.readSkills,
+    // pre-step 兜底对账按 agent 作用域读：与 tool-skill 发布 catalog 的口径一致，
+    // 也避免启动期走 agentPresets 全量列举（可能等到 loader 稳定）。
+    readAgentCatalog: catalogs.readAgentSkills,
   })
 
   // #region 会话查找与快照
@@ -660,6 +663,12 @@ export function apply(ctx, rawConfig = {}) {
   // agent/created 监听器失败会回滚会话创建。异常处理集中在 handleAgentCreated。
   ctx.on('agent/created', (payload) => handleAgentCreated({ masks, shadows, log }, payload))
 
+  // 每个模型步骤前的兜底对账：`agent/created` 可能早于 skill provider 注册而读空
+  // 目录，首个 pre-step 会发布全量目录。本监听器在 next() 之前补装遮蔽，而
+  // tool-skill 的目录发布在 next() 之后，因此首个请求看到的就是遮蔽后的目录。
+  // 只对未完成/缺失记录的会话读一次，绝不 reject 步骤。
+  ctx.on('agent/pre-step', (payload, next) => handlePreStep({ shadows, log }, payload, next))
+
   // 会话销毁：掩码/遮蔽已随 agent 作用域销毁，这里丢弃登记与冻结决策表。
   ctx.on('agent/disposed', (payload) => {
     const agent = payload?.agent
@@ -675,8 +684,12 @@ export function apply(ctx, rawConfig = {}) {
     masks.reconcile()
   })
 
-  // 技能目录变化（provider 注册/注销、preset 装载）：重算遮蔽差量，指纹挡住自激。
-  ctx.on('skills/change', () => { shadows.reconcile() })
+  // 技能目录变化（provider 注册/注销、preset 装载）：重置兜底次数后重算差量，
+  // 指纹挡住自激。重算可能被启动期慢读拖住，pre-step 的兜底对账会先补上。
+  ctx.on('skills/change', () => {
+    shadows.noteSkillsChanged()
+    shadows.reconcile()
+  })
 
   // 插件加载时的存量会话补装；卸载时只清本代装过的记录（下一代接手共享登记表）。
   ctx.effect(() => {

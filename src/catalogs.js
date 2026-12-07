@@ -6,7 +6,7 @@
  */
 
 import { createMcpCatalog } from './mcp-catalog.js'
-import { readSkillCatalog } from './skill-catalog.js'
+import { readAgentSkillCatalog, readSkillCatalog } from './skill-catalog.js'
 import { cwdOf, presetOf } from './session.js'
 
 /**
@@ -27,6 +27,16 @@ export function createCatalogs({ ctx, log, config }) {
     mcpReadable: () => mcp.toolsReadable(),
     /** 会话 skills：全局层 + 该会话实际装备的 preset 层。 */
     skillsFor: (agent) => readSkills(cwdOf(agent), presetOf(agent)),
+    /**
+     * 某 agent 实际可见的技能目录（含 preset 作用域链与项目层）。
+     * 供遮蔽的 pre-step 兜底对账使用；keepRuntimeNames 用于把已装遮蔽行放回来。
+     */
+    readAgentSkills: (agent, signal, keepRuntimeNames) => readAgentSkillCatalog(ctx, log, {
+      cwd: cwdOf(agent),
+      scope: agent,
+      signal,
+      keepRuntimeNames,
+    }),
     /** 设置页 skills：全部 preset 层（全局默认对所有 preset 生效）。 */
     skillsGlobal: () => readSkillCatalog(ctx, log, undefined),
     /** 按技能名查全局目录；供「所在目录」使用。 */
