@@ -374,6 +374,16 @@ window.__ModuleLoader__.load({
   flex: none; display: inline-flex; align-items: center;
   color: var(--dsw-alias-label-caption);
 }
+/* 窄视口沿用官方的「控件自限宽」而不是换行：hero 行与标题栏都靠 occupant
+   自己变窄来腾空间（workspace chip 限宽 + ellipsis、headerActions 只收 gap）。
+   这里两级收缩：先隐藏状态数字，再只留图标 + caret；title 仍带完整说明。 */
+@media (max-width: 767px) {
+  .msc-trigger { padding: 0 6px; gap: 3px; }
+  .msc-state { display: none; }
+}
+@media (max-width: 560px) {
+  .msc-name { display: none; }
+}
 /* 浮层：MenuSurface 材质（毛玻璃 + prominent 阴影）+ subagent 菜单几何。 */
 .msc-menu {
   position: absolute; top: calc(100% + 5px); right: 0; z-index: 100;
