@@ -2,8 +2,9 @@
  * 孤立会话覆盖清理：状态里出现过、但已经不存在于任何会话来源的会话行。
  *
  * 这里只做纯数据操作；「会话是否仍然存在」由宿主接线层从 sessions /
- * sessionPersistence / workspaceRegistry 三处汇总后传入。调用方必须保证
- * known 集合完整可信——宁可少删，也不能把存储故障当成会话消失。
+ * sessionPersistence / workspaceRegistry 三处汇总后传入（工作区取
+ * `list().sessionIds`，归档会话保留槽位）。调用方必须保证 known 集合完整
+ * 可信——宁可少删，也不能把存储故障当成会话消失。
  *
  * @module session-gc
  */

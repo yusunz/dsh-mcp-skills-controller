@@ -112,7 +112,13 @@ export function apply(ctx, rawConfig = {}) {
     .find((agent) => String(agent.id) === sessionId)
 
   /**
-   * 汇总「仍然存在」的会话 id：在线会话、持久化存储、工作区归档集合。
+   * 汇总「仍然存在」的会话 id，三个来源全部取自 DSH 的服务契约：
+   *   - `sessions.list()`：在线会话；
+   *   - `sessionPersistence.list()`：持久化存储里的会话（归档不删日志，归档会话仍在此列）；
+   *   - `workspaceRegistry.list()` 的 `Workspace.sessionIds`：工作区记账槽，
+   *     归档会话保留槽位，取消归档时回到原位。
+   * 不读 `workspaceRegistry.archivedSessionIds`：它是运行时 getter，未列入服务
+   * 契约，DSH 不保证长期保留。
    * 任何只读来源不可用都抛错——存储故障不能被当成会话消失，否则清理会误删。
    */
   const knownSessionIds = async () => {
@@ -131,12 +137,17 @@ export function apply(ctx, rawConfig = {}) {
     }
     const registry = ctx.get('workspaceRegistry')
     if (registry !== undefined) {
-      const archived = registry.archivedSessionIds
-      if (!Array.isArray(archived)) {
-        throw new Error('workspaceRegistry.archivedSessionIds 不可用，无法确认归档会话')
+      if (typeof registry.list !== 'function') {
+        throw new Error('workspaceRegistry.list 不可用，无法确认工作区会话')
       }
-      for (const id of archived) {
-        if (typeof id === 'string' && id.length > 0) ids.add(id)
+      for (const workspace of registry.list()) {
+        const sessionIds = workspace?.sessionIds
+        if (!Array.isArray(sessionIds)) {
+          throw new Error('workspaceRegistry.list().sessionIds 不可用，无法确认工作区会话')
+        }
+        for (const id of sessionIds) {
+          if (typeof id === 'string' && id.length > 0) ids.add(id)
+        }
       }
     }
     return ids
